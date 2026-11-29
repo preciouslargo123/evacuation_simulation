@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multi-Hazard Crowd Dynamics &amp; Emergency Evacuation</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Ctext y=%22.9em%22 font-size=%2290%22%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.bundle.min.js" } }
+  </script>
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <div class="logo">&#128293;</div>
+      <div>
+        <h1>Multi-Hazard Crowd Dynamics</h1>
+        <div class="sub"><span id="presetName">-</span><span id="settingsLine" class="muted"></span></div>
+      </div>
+    </div>
+    <div id="kpis">
+      <div class="kpi"><span>Time</span><b id="kTime">0:00</b></div>
+      <div class="kpi blue"><span>Inside</span><b id="kInside">0</b></div>
+      <div class="kpi green"><span>Evacuated</span><b id="kEvac">0</b></div>
+      <div class="kpi gold"><span>Rescued</span><b id="kRescued">0</b></div>
+      <div class="kpi orange"><span>Injured (alive)</span><b id="kInjured">0</b></div>
+      <div class="kpi yellow"><span>Cannot move</span><b id="kCannot">0</b></div>
+      <div class="kpi red"><span>Dead</span><b id="kDead">0</b></div>
+      <div class="kpi mint wide"><span>Paramedics</span><b id="kEms" class="small">-</b></div>
+    </div>
+    <div id="runState" class="chip paused">PAUSED</div>
+  </header>
+
+  <div id="statusbar">
+    <span id="hazardEvent" class="ev-fire"></span>
+    <span id="brigadeStatus" class="ev-brigade"></span>
+    <span id="originText" class="ev-origin"></span>
+    <span id="liftStatus" class="ev-lift"></span>
+  </div>
+
+  <main>
+    <section id="view">
+      <canvas id="scene"></canvas>
+      <div id="labels"></div>
+
+      <div class="overlay top-left">
+        <div class="btn-group" id="floorButtons">
+          <button data-floor="all" class="on">All floors</button>
+          <button data-floor="0">Floor 1</button>
+          <button data-floor="1">Floor 2</button>
+          <button data-floor="2">Floor 3</button>
+        </div>
+        <div class="btn-group">
+          <button id="btnResetView" title="Reset camera (V)">Reset view</button>
+          <button id="btnWalls" title="Full-height walls (W)">Walls: low</button>
+          <button id="btnLabels" class="on" title="Labels (L)">Labels</button>
+          <button id="btnCity" class="on" title="City (G)">City</button>
+          <button id="btnShadows" class="on" title="Shadows">Shadows</button>
+          <button id="btnEffects" class="on" title="Glow around flames and lights. Turn off if the view is slow.">Effects</button>
+          <button id="btnNight" title="Day / night (N)">Night</button>
+          <button id="btnSound" title="Sound on/off (M)">&#128263; Sound</button>
+          <select id="heatSelect" title="Heatmap over the floors">
+            <option value="">Heatmap: off</option>
+            <option value="crowd">Heatmap: crowding</option>
+            <option value="dose">Heatmap: dose received</option>
+            <option value="temp">Heatmap: room temperature</option>
+            <option value="deaths">Heatmap: deaths</option>
+          </select>
+        </div>
+        <div id="heatLegend" class="heat-legend" hidden>
+          <span id="heatLow">low</span><i></i><span id="heatHigh">high</span>
+          <em class="heat-note">smoke clouds hidden (flames still shown)</em>
+        </div>
+        <label class="spacing">Floor spacing
+          <input id="spacing" type="range" min="7" max="18" step="0.5" value="10">
+        </label>
+      </div>
+
+      <div class="overlay top-right hint" id="camHint">
+        Drag: rotate &middot; Right-drag: move &middot; Wheel: zoom &middot; Click a person: follow
+      </div>
+
+      <div id="placeHint" class="overlay center-top hidden">
+        Click inside the building to start the fire there (on the floor you selected). <b>Esc</b> to cancel.
+      </div>
+
+      <details class="overlay bottom-left legend" open>
+        <summary>Legend</summary>
+        <div class="lg-section">
+          <div class="lg-title">People <span class="lg-note">(disc under each person)</span></div>
+          <div class="panic-scale"><span>calm</span><i></i><span>panicking</span></div>
+          <div class="lg-grid">
+            <span><b class="sw" style="background:#9aa3b0"></b>Not reacting yet</span>
+            <span><b class="sw" style="background:#c6f432"></b>Fire warden</span>
+            <span><b class="sw" style="background:#50aa6e"></b>Got out</span>
+            <span><b class="sw" style="background:#eb8c32"></b>Rescued</span>
+            <span><b class="sw" style="background:#eaaf32"></b>Lying: can't move</span>
+            <span><b class="sw" style="background:#4a4a52"></b>Lying, dark: dead</span>
+          </div>
+        </div>
+        <div class="lg-section">
+          <div class="lg-title">Responders <span class="lg-note">(helmet colour)</span></div>
+          <div class="lg-grid">
+            <span><b class="sw round" style="background:#c8281e"></b>Firefighter: hose</span>
+            <span><b class="sw round" style="background:#f0aa1e"></b>Firefighter: search</span>
+            <span><b class="sw round" style="background:#f5f5f5"></b>Commander</span>
+            <span><b class="sw round" style="background:#2f9c6c; box-shadow: inset 0 0 0 3px #f5f5f5"></b>Paramedic</span>
+          </div>
+        </div>
+        <div class="lg-section">
+          <div class="lg-title">Signs above people</div>
+          <div class="lg-grid">
+            <span><em class="tag sos">SOS</em>needs rescue</span>
+            <span><em class="tag warn">!!</em>trapped by fire</span>
+            <span><em class="tag warn">?</em>lost in smoke</span>
+            <span><em class="tag crawl">CRAWLING</em>thick smoke</span>
+            <span><em class="tag lift">LIFT?</em>waiting at lift</span>
+            <span><em class="tag plus">+</em>patient</span>
+            <span><em class="tag group">GROUP</em>waiting for group</span>
+            <span><em class="tag chair">EVAC CHAIR</em>carried down</span>
+          </div>
+        </div>
+        <div class="lg-section">
+          <div class="lg-title">On the ground</div>
+          <div class="lg-grid">
+            <span><b class="sw ring"></b>panicking</span>
+            <span><b class="sw tagring"></b>triage tag colour</span>
+            <span><b class="sw" style="background:#4a5058"></b>wheelchair</span>
+            <span><b class="sw" style="background:#ffd21f"></b>marker: deceased left in place</span>
+          </div>
+        </div>
+      </details>
+
+      <div id="followCard" class="overlay bottom-right hidden">
+        <div class="fc-head"><b id="fcTitle"></b><button id="fcClose" title="Stop following (Esc)">&times;</button></div>
+        <table id="fcRows"></table>
+        <div class="muted small">Camera follows this person &middot; Esc to stop</div>
+      </div>
+
+      <div id="replayBar" class="overlay replay-bar">
+        <button id="btnLive" class="live on" title="Back to the live run">LIVE</button>
+        <input id="timeline" type="range" min="0" max="0" step="1" value="0"
+               title="Replay: drag to go back to any moment of this run">
+        <span id="replayTime">0:00</span>
+      </div>
+
+      <div id="toast" class="overlay bottom-center"></div>
+      <div id="loading" class="overlay center">Loading the 3D scene&hellip;</div>
+    </section>
+
+    <aside id="panel">
+      <nav class="tabs">
+        <button data-tab="scenario" class="on">Scenario</button>
+        <button data-tab="people">People &amp; Response</button>
+        <button data-tab="results">Results</button>
+        <button data-tab="analysis">Analysis</button>
+      </nav>
+
+      <div class="tab-body" id="tab-scenario">
+        <label class="field">Disaster
+          <select id="disasterSelect"></select>
+        </label>
+        <label class="field">Scenario
+          <select id="presetSelect"></select>
+        </label>
+        <p id="presetDesc" class="muted desc"></p>
+
+        <div id="quakeBox" class="hidden">
+          <div class="field">Earthquake intensity <span class="muted">(PHIVOLCS PEIS)</span>
+            <div class="btn-row" id="peisButtons"></div>
+          </div>
+          <p id="peisDesc" class="muted small"></p>
+          <div id="quakeSliders"></div>
+          <div class="field">Fire after the earthquake
+            <div class="btn-row" id="eqFireButtons"></div>
+          </div>
+          <div class="btn-grid" id="quakeToggles"></div>
+          <p class="muted small">The building alarm sounds when the shaking is felt ("Earthquake! Drop,
+            cover and hold!"); with Early warning it sounds a few seconds before the shaking arrives.
+            During the shaking people drop, cover and hold (under a desk if one is
+            next to them, otherwise against a wall); they evacuate by the stairs when it stops. Upper floors
+            shake harder. Ceiling tiles, light fixtures and shelves fall; doors can jam; the power may fail.
+            "HAZUS chance" uses the published ignition rate (usually no fire for one small building).</p>
+        </div>
+
+        <div id="fireBox">
+        <div class="field">Fire severity
+          <div class="btn-row" id="severityButtons"></div>
+        </div>
+
+        <div class="field">Fire origin
+          <div class="row">
+            <select id="originSelect"></select>
+            <button id="btnPlaceFire" class="accent">Click to place</button>
+          </div>
+        </div>
+        </div>
+
+        <div id="scenarioSliders"></div>
+
+        <div class="field">Building safety systems
+          <div class="btn-grid" id="safetyButtons"></div>
+        </div>
+        <div id="buildingSliders"></div>
+        <p class="muted small">Each warden sweeps the rooms nearest to them. Wedged-open stair doors let
+          smoke into the stairs (people do this in real offices to save opening them).</p>
+        <label class="an-field">Time of day
+          <select id="timeOfDay">
+            <option value="0">Working hours</option>
+            <option value="1">Lunchtime (half in the cafeteria)</option>
+            <option value="2">Evening (a quarter still in)</option>
+          </select>
+        </label>
+
+        <div class="field">Unavailable routes <span class="muted">(click to block / unblock)</span>
+          <div class="btn-grid" id="blockButtons"></div>
+        </div>
+
+        <div id="drillNote" class="note hidden">Drill scenario: there is no fire. Choose a fire
+          preset or a fire origin to enable fire settings.</div>
+        <p class="muted small">Fire strength scales both spread and smoke. Strong or fast fires
+          can climb to the floors above (flames through windows); a low fire stays on its floor.
+          People who see smoke or flames react before the alarm.</p>
+      </div>
+
+      <div class="tab-body hidden" id="tab-people">
+        <h3>Occupants</h3>
+        <div id="peopleSliders"></div>
+        <p class="muted small">Groups: families, friends or colleagues gather before leaving and
+          keep together (they wait up to 30 s for each other). Wheelchair users above the ground floor
+          wait at a stair landing; a fire warden or firefighters bring them down in an evacuation chair.</p>
+        <p class="muted small">Late reactors: each run, 0 up to this many people start where the fire
+          could cut them off and notice it late (closed meeting room, restroom, headphones). They may
+          get out, shelter and be rescued, or not survive. 0 = off.</p>
+        <h3 id="brigadeTitle">Fire brigade</h3>
+        <div id="brigadeSliders"></div>
+
+        <div class="btn-grid" id="ladderButtons"></div>
+        <p class="muted small">Firefighter lift: with the lifts recalled, crews may take the
+          firefighting lift with their key when it is safe and quicker than the stairs (never to a
+          floor on fire). Leave deceased in place: bodies stay where they were found for the fire
+          investigators instead of being moved to the screened area outside.</p>
+        <h3>Ambulances</h3>
+        <div id="emsSliders"></div>
+        <h3>Randomness</h3>
+        <div class="row">
+          <button id="btnSeed" class="toggle">New seed every run</button>
+          <input id="seedValue" type="number" value="1000" min="0" step="1" title="Seed of this run">
+        </div>
+        <p class="muted small">By default every run (Start after Reset) uses a new random seed, so
+          who reacts late, who gets cut off and who survives differ each time. The box shows this
+          run's seed: switch to <b>Same seed every run</b> to repeat it exactly (for your report).</p>
+      </div>
+
+      <div class="tab-body hidden" id="tab-results">
+        <div id="metricGrid" class="metric-grid"></div>
+        <div class="card">
+          <div class="card-title">Safe escape time per floor (ASET vs RSET)</div>
+          <table id="asetTable" class="an-table"></table>
+          <p class="muted small">ASET: when the floor's corridors became untenable (visibility under
+            10 m or air above 60 &deg;C at head height). RSET: when the last person from that floor reached
+            a stair or got out. Positive margin = everyone left in time. "Left late" = people still on
+            the floor at ASET.</p>
+        </div>
+        <div class="card chart-card">
+          <div class="card-title">Occupants over time</div>
+          <canvas id="chart"></canvas>
+          <div class="chart-legend"><i class="g"></i>evacuated <i class="b"></i>inside <i class="r"></i>dead</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Event log</div>
+          <ol id="eventLog"></ol>
+        </div>
+      </div>
+
+      <div class="tab-body hidden" id="tab-analysis">
+        <div class="card">
+          <div class="card-title">Sensitivity analysis</div>
+          <p class="muted small">Which factor matters most? Starting from one baseline scenario, each
+            factor below is changed on its own (everything else unchanged) and every setting is run
+            several times with the same seeds. The chart ranks the factors by how much they move the
+            average result away from the baseline.</p>
+          <p class="muted small">Factors: fire wardens (none / one per floor), sprinklers (none /
+            installed), alarm delay (0 / 60 / 120 s), brigade response (30 / 60 / 180 s), reaction time
+            (10 / 20 / 60 s median). Earthquake baselines use instead: intensity (PEIS VI / VII / VIII),
+            share who drop, cover and hold (none / half / all), fire wardens, rescue team response and
+            reaction time after the shaking.</p>
+          <label class="an-field">Baseline scenario <select id="anPreset"></select></label>
+          <label class="an-field">Runs per setting
+            <select id="anRuns"><option>5</option><option selected>10</option><option>20</option>
+              <option>30</option></select></label>
+          <div class="an-buttons">
+            <button id="anStart" class="primary">Run analysis</button>
+            <button id="anStop">Stop</button>
+          </div>
+          <div class="an-progress"><div id="anBar"></div></div>
+          <div id="anStatus" class="muted small">Not run yet. The live simulation pauses while the
+            analysis runs (each run takes a few seconds).</div>
+        </div>
+        <div class="card" id="anResults" hidden>
+          <label class="an-field">Outcome <select id="anOutcome"></select></label>
+          <img id="anChart" alt="Sensitivity chart" class="an-chart">
+          <table id="anTable" class="an-table"></table>
+          <p class="small"><a href="/analysis/csv">Download results (CSV)</a> &middot;
+            <a id="anSvg" target="_blank">Open chart (SVG, for your report)</a></p>
+        </div>
+      </div>
+
+      <footer id="controls">
+        <button id="btnRun" class="primary">&#9654; Start</button>
+        <button id="btnStep" title="Advance 1 s">+1 s</button>
+        <button id="btnReset">Reset</button>
+        <div class="speed">
+          <button id="btnSlower">&minus;</button>
+          <span id="speedLabel">x1</span>
+          <button id="btnFaster">+</button>
+        </div>
+        <button id="btnExport" title="Save results as CSV">CSV</button>
+        <button id="btnReport" title="Open a printable report of this run">Report</button>
+      </footer>
+    </aside>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
