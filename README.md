@@ -1,6 +1,6 @@
-# Multi-Hazard Crowd Dynamics and Emergency Evacuation Simulation
+# Simulating Occupant Behavior and Emergency Response in Building Fires and Earthquakes: An Agent-Based Approach
 
-CS 3110 – Modelling and Simulation, SA3 project (Case 3 – Mobile Agent Simulation).
+CS 3110 – Modeling and Simulation, SA3 project (Case 3 – Mobile Agent Simulation).
 
 An agent-based simulation of the evacuation of a three-storey office building
 during a **fire** or an **earthquake**. Each occupant is an autonomous agent
@@ -72,7 +72,7 @@ python verify_model.py
 Takes about 10 minutes and ends with `All verification checks passed.` It
 checks the movement and safety rules in every scenario, the published
 relations used by the model (e.g. FED dose, PEIS→PGA, HAZUS fragility), the
-earthquake behaviour (drop-cover-hold, seismic lift stop, damage growing with
+earthquake behavior (drop-cover-hold, seismic lift stop, damage growing with
 intensity) and that a fixed seed reproduces a run exactly.
 
 ## 5. Experiments (several runs per scenario)
@@ -132,7 +132,7 @@ multi_hazard_evacuation_v5/
 * **Approach:** agent-based, discrete time step (0.05 s), 3D grid of
   0.5 m cells (3 floors × 30 × 24 cells).
 * **Occupants:** pre-movement (reaction) time, route choice with A*, walking
-  speed reduced by crowd density, smoke and injury, group behaviour, panic,
+  speed reduced by crowd density, smoke and injury, group behavior, panic,
   mobility-impaired people, fire wardens who sweep their floor.
 * **Fire:** cellular spread, smoke layer and heat, Fractional Effective Dose
   (FED) for incapacitation and death, sprinklers, flashover, window flames.
@@ -143,7 +143,7 @@ multi_hazard_evacuation_v5/
 * **Response:** fire brigade / search-and-rescue team, ambulances and
   paramedics with triage.
 
-Values taken from published sources and values that are modelling
+Values taken from published sources and values that are modeling
 assumptions are marked in the comments at the top of each module
 (`hazards/fire.py`, `hazards/earthquake.py`, `simulation/agents.py`, ...).
 Time scales of fire growth and of the emergency response are compressed; the

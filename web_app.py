@@ -1011,7 +1011,7 @@ def report_html(ctl):
  @media print {{ button {{ display: none; }} body {{ margin: 0; }} h2 {{ break-after: avoid; }} }}
 </style></head><body>
 <button onclick="window.print()">Print / Save as PDF</button>
-<h1>Multi-Hazard Evacuation Simulation - run report</h1>
+<h1>Fire &amp; Earthquake Evacuation Simulation - run report</h1>
 <p class="sub">{escape(ctl.preset)} &middot; seed <b>{sim.seed}</b> &middot; simulated time {sim.elapsed:.0f} s ({state})
  &middot; generated {stamp}</p>
 <p>{escape(preset.get("description", ""))}{(" Fire started: " + escape(origin) + ".") if origin else ""}</p>
