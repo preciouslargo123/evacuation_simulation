@@ -28,7 +28,7 @@ Open PowerShell in the folder that contains the project.
 ```powershell
 python -m venv .venv                 # create a virtual environment (optional)
 .venv\Scripts\Activate.ps1           # activate it
-cd multi_hazard_evacuation_v5
+cd evacuation_simulation
 python -m pip install -r requirements.txt
 ```
 
@@ -38,7 +38,7 @@ If the virtual environment already exists (for example in the parent
 ## 3. Run the simulation
 
 ```powershell
-cd multi_hazard_evacuation_v5
+cd evacuation_simulation
 python web_app.py
 ```
 
@@ -59,6 +59,20 @@ How to use it:
 4. The **CSV** button saves the run to the `results` folder (summary + timeline CSV).
 5. The **Analysis** tab runs a sensitivity analysis (several runs per setting,
    mean and 95 % confidence interval).
+
+View controls (on the 3D view):
+
+| Control | Key | What it does |
+|---|---|---|
+| **Controls** | H | Show / hide the view toolbars and the legend |
+| **Panel** | P | Show / hide the settings panel (small run controls appear on the view) |
+| **Full screen** | Shift+F | Full-screen view (the panel is hidden; press again or Esc to leave) |
+| **Camera view** | – | Fly to: overview, fire / damage area, assembly point, street level, top-down plan |
+| **Tour** | T | Slow automatic orbit around the building |
+| **Roof** | O | Show / hide the roof (when shown it hides the top floor) |
+| **Sky** | N | Day, sunset or night |
+| **Quality** | – | High = soft corner shadows + glow; Medium = glow only (chosen automatically on slow computers) |
+| **Effects** | – | Turns all post-processing off (fastest) |
 
 **Reproducibility:** switch the seed button to *Same seed every run*; the same
 settings and seed then always give exactly the same run.
@@ -98,7 +112,7 @@ numbers). Each set writes to `results/`:
 ## 6. Project structure
 
 ```
-multi_hazard_evacuation_v5/
+evacuation_simulation/
 ├── web_app.py             web server + browser interface (start here)
 ├── verify_model.py        verification checks
 ├── run_experiments.py     experiments with several runs per scenario
@@ -151,7 +165,8 @@ results compare scenarios, they are not predictions for a real building.
 
 ## 8. Credits and third-party software
 
-* **three.js r187** (with OrbitControls) – 3D rendering in the browser.
+* **three.js r187** (with OrbitControls and the post-processing add-ons EffectComposer,
+  RenderPass, GTAOPass, UnrealBloomPass, OutputPass and RoomEnvironment) – 3D rendering in the browser.
   MIT License, Copyright © 2010–2026 three.js authors, https://threejs.org.
   Included as `web/vendor/three.bundle.min.js`.
 * **NumPy** – numerical arrays (BSD license), https://numpy.org.

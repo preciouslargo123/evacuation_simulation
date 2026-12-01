@@ -1,7 +1,12 @@
 // 3D view of the simulation (Three.js).
 // World axes: x = grid x, y = height, z = grid y (south). 1 unit = 0.5 m.
 import * as THREE from 'three';
-import { OrbitControls } from 'three';
+import { OrbitControls, EffectComposer, RenderPass, UnrealBloomPass, OutputPass, GTAOPass,
+  RoomEnvironment } from 'three';
+
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+const MONITOR = 0x1d2228, KEYBOARD = 0xc9ccd1, PAPER = 0xf7f7f4, TABLETOP = 0x5a4130;
+const BOOKS = [0x8c2f2f, 0x2f4f8c, 0x3c7a4a, 0xb08a2e, 0x6a3c7a, 0x2f6f7a];
 
 const FURNITURE = {
   // kind: [height, inset, colour]
@@ -43,6 +48,16 @@ function panicColour(v) {
   }
   return new THREE.Color(180 / 255, 20 / 255, 60 / 255);
 }
+// Label importance: hazards and people in trouble first, then signs, then
+// roles, then room names.
+function labelPriority(cls) {
+  if (/\b(warn|sos|dead|help|blocked|plus)\b/.test(cls)) return 6;
+  if (/\b(liftsign|recall|ladder|propped|triage|casualty|exitsign)\b/.test(cls)) return 5;
+  if (/\bassembly\b/.test(cls)) return 4;
+  if (/\broom\b/.test(cls)) return 1;
+  return 3;
+}
+
 function hash(a, b, c = 0) {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
   h = (h ^ (h >>> 13)) * 1274126177;
@@ -53,7 +68,9 @@ function hash(a, b, c = 0) {
 // Soft round particles with per-particle colour, alpha and size.
 // ---------------------------------------------------------------------
 class Particles {
-  constructor(capacity, blending, depthTest = true) {
+  // shape: 'round' (soft disc), 'flame' (animated tongue of fire) or
+  // 'puff' (billowing smoke with a noisy edge).
+  constructor(capacity, blending, depthTest = true, shape = 'round') {
     this.capacity = capacity;
     this.geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(capacity * 3);
@@ -62,24 +79,72 @@ class Particles {
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('aColor', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
     this.geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
+    const SHAPE = { round: 0, flame: 1, puff: 2 }[shape];
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { uScale: { value: 400 } },
+      uniforms: { uScale: { value: 400 }, uLinear: { value: 0 }, uBoost: { value: 1 }, uTime: { value: 0 } },
+      defines: { SHAPE },
       vertexShader: `
-        attribute vec4 aColor; attribute float aSize; uniform float uScale; varying vec4 vColor;
+        attribute vec4 aColor; attribute float aSize; uniform float uScale; varying vec4 vColor; varying float vSeed;
         void main() {
           vColor = aColor;
+          vSeed = fract(sin(dot(position.xz, vec2(12.9898, 78.233))) * 43758.5453);
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = aSize * uScale / max(0.5, -mv.z);
           gl_Position = projectionMatrix * mv;
         }`,
       fragmentShader: `
-        varying vec4 vColor;
+        varying vec4 vColor; varying float vSeed; uniform float uLinear; uniform float uBoost; uniform float uTime;
+        float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y);
+        }
+        float fbm(vec2 p) { return 0.55 * vnoise(p) + 0.3 * vnoise(p * 2.1) + 0.15 * vnoise(p * 4.3); }
         void main() {
-          vec2 d = gl_PointCoord - 0.5;
+          vec2 pc = gl_PointCoord;
+        #if SHAPE == 1
+          // Tongue of fire: wide and bright at the base, narrow and flickering at the tip.
+          float v = 1.0 - pc.y;                       // 0 = base, 1 = tip
+          float t = uTime * 2.6 + vSeed * 40.0;
+          float x = (pc.x - 0.5) * 2.0;
+          x += (fbm(vec2(v * 3.0 - t, vSeed * 9.0)) - 0.5) * 0.9 * v;
+          float w = 0.92 * pow(max(0.0, 1.0 - v), 0.7) * smoothstep(0.0, 0.16, v + 0.02);
+          float n = fbm(vec2(x * 2.0, v * 4.0 - t * 1.4));
+          w *= 0.75 + 0.5 * n;
+          float m = smoothstep(w, w * 0.45, abs(x));
+          if (m <= 0.001) discard;
+          float core = clamp(1.0 - abs(x) / max(w, 0.001), 0.0, 1.0) * (1.0 - v * 0.85);
+          vec3 red = vec3(0.85, 0.12, 0.02), orange = vec3(1.0, 0.45, 0.05), yellow = vec3(1.0, 0.85, 0.35);
+          vec3 c = mix(red, orange, smoothstep(0.0, 0.45, core));
+          c = mix(c, yellow, smoothstep(0.45, 0.85, core));
+          c = mix(c, vec3(1.0, 0.97, 0.85), smoothstep(0.85, 1.0, core));
+          float a = m * vColor.a * (1.0 - v * v) * (0.55 + 0.45 * core);
+          if (uLinear > 0.5) c = pow(c, vec3(2.2)) * (1.0 + 1.3 * core);   // HDR core glows with bloom
+          gl_FragColor = vec4(c * vColor.rgb, a);
+        #elif SHAPE == 2
+          // Billowing smoke: soft disc with a noisy, churning edge.
+          vec2 d = pc - 0.5;
+          float r = length(d) * 2.0;
+          float n = fbm(pc * 3.2 + vec2(vSeed * 17.0, uTime * 0.08 + vSeed * 5.0));
+          float a = vColor.a * smoothstep(1.0, 0.25, r + (n - 0.5) * 0.7);
+          if (a <= 0.002) discard;
+          vec3 c = vColor.rgb * (0.75 + 0.5 * n);
+          if (uLinear > 0.5) { c = pow(c, vec3(2.2)); a = 1.0 - pow(1.0 - a, uBoost); }
+          gl_FragColor = vec4(c, a);
+        #else
+          vec2 d = pc - 0.5;
           float r = length(d) * 2.0;
           if (r > 1.0) discard;
           float a = vColor.a * smoothstep(1.0, 0.0, r);
-          gl_FragColor = vec4(vColor.rgb, a);
+          // Colours are given in sRGB; the post-processing path works in
+          // linear light and converts back at the end.
+          vec3 c = vColor.rgb;
+          if (uLinear > 0.5) {
+            c = pow(c, vec3(2.2));
+            a = 1.0 - pow(1.0 - a, uBoost);   // same apparent density as before
+          }
+          gl_FragColor = vec4(c, a);
+        #endif
         }`,
       transparent: true, depthWrite: false, depthTest, blending,
     });
@@ -469,6 +534,49 @@ function ambulanceSideTexture() {
   }, { repeat: false });
 }
 
+// Interior floor finish: fine speckle (carpet / vinyl) with faint tile joints
+// every 2 cells. Multiplied with each room's floor colour.
+function floorTexture() {
+  return canvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = '#ededed'; g.fillRect(0, 0, w, h);
+    let seed = 11;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 5000; i++) {
+      const v = 215 + Math.floor(rnd() * 40);
+      g.fillStyle = `rgb(${v},${v},${v})`;
+      g.fillRect(rnd() * w, rnd() * h, 1.5, 1.5);
+    }
+    g.strokeStyle = 'rgba(90,90,90,0.22)'; g.lineWidth = 2;
+    g.strokeRect(1, 1, w - 2, h - 2);
+  });
+}
+
+// Soft cumulus cloud (white puffs on transparent).
+function cloudTexture(seedBase) {
+  return canvasTexture(256, 128, (g, w, h) => {
+    let seed = seedBase;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 14; i++) {
+      const x = w * (0.18 + rnd() * 0.64), y = h * (0.45 + rnd() * 0.25), r = 18 + rnd() * 30;
+      const grd = g.createRadialGradient(x, y, 0, x, y, r);
+      grd.addColorStop(0, 'rgba(255,255,255,0.85)');
+      grd.addColorStop(0.6, 'rgba(255,255,255,0.45)');
+      grd.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = grd; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+  }, { repeat: false });
+}
+
+// Building name sign.
+function signTexture(text) {
+  return canvasTexture(1024, 96, (g, w, h) => {
+    g.fillStyle = '#1d2733'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#e9eef4';
+    g.font = 'bold 58px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(text, w / 2, h / 2 + 3);
+  }, { repeat: false });
+}
+
 function windowTexture() {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 64;
@@ -527,6 +635,13 @@ export class SceneView {
     this.scene.fog = new THREE.Fog(0xb9c6d2, 160, 460);
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.5, 2000);
     this._buildSky();
+    this._buildClouds();
+    // Soft image-based light from a neutral studio environment: gives glass,
+    // metal and painted surfaces realistic reflections.
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.35;
+    pmrem.dispose();
 
     // "Effects": soft light halos around flames, street lamps and the
     // vehicles' flashing lights (cheap additive sprites, can be switched off).
@@ -542,7 +657,7 @@ export class SceneView {
     this.controls.listenToKeyEvents(window);
 
     // Light.
-    const hemi = new THREE.HemisphereLight(0xdce8f5, 0x4a4a3c, 1.15);
+    const hemi = new THREE.HemisphereLight(0xdce8f5, 0x4a4a3c, 0.95);
     this.scene.add(hemi);
     this.sun = new THREE.DirectionalLight(0xfff1dc, 2.1);
     this.sun.position.set(-60, 110, 70);
@@ -552,6 +667,7 @@ export class SceneView {
     sc.left = -70; sc.right = 70; sc.top = 70; sc.bottom = -70; sc.near = 10; sc.far = 320;
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.radius = 3;          // softer shadow edges
     this.scene.add(this.sun);
     this.scene.add(this.sun.target);
     this.hemi = hemi;
@@ -599,6 +715,7 @@ export class SceneView {
     this.labelUsed = 0;
 
     this._buildDynamic();
+    this._initPost();
     this._resize();
     window.addEventListener('resize', () => this._resize());
     new ResizeObserver(() => this._resize()).observe(canvas.parentElement);
@@ -649,20 +766,64 @@ export class SceneView {
     this.scene.add(this.stars);
   }
 
+  // Post-processing ("Effects"): HDR rendering with multisampling, ambient
+  // occlusion (soft contact shadows in corners and under furniture), bloom
+  // (flames, emergency lights and signs glow) and filmic tone mapping.
+  _initPost() {
+    try {
+      const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4 });
+      const c = new EffectComposer(this.renderer, rt);
+      c.addPass(new RenderPass(this.scene, this.camera));
+      const ao = new GTAOPass(this.scene, this.camera, 4, 4);
+      ao.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.4, thickness: 1.5, scale: 1.0, samples: 12 });
+      ao.updatePdMaterial({ radius: 6, samples: 12 });
+      ao.blendIntensity = 0.85;
+      // Glass, smoke sheets and other see-through surfaces must not cast AO.
+      const hidePoints = ao._overrideVisibility.bind(ao);
+      ao._overrideVisibility = () => {
+        hidePoints();
+        this.scene.traverse(o => {
+          if (o.visible && (o.isSprite || ((o.isMesh || o.isInstancedMesh) && o.material && o.material.transparent))) {
+            o.visible = false; ao._visibilityCache.push(o);
+          }
+        });
+      };
+      c.addPass(ao);
+      const bloom = new UnrealBloomPass(new THREE.Vector2(4, 4), 0.45, 0.5, 1.0);
+      c.addPass(bloom);
+      c.addPass(new OutputPass());
+      this.composer = c; this.aoPass = ao; this.bloomPass = bloom;
+      this.quality = 'high';            // 'high' = AO + bloom, 'medium' = bloom only
+      this._frameTimes = [];
+    } catch (err) {
+      console.warn('Post-processing unavailable, using plain rendering', err);
+      this.composer = null;
+    }
+  }
+
   setEffects(on) {
     this.effects = on;
+  }
+
+  setQuality(q) {
+    this.quality = q;
+    this._frameTimes = [];
   }
 
   _resize() {
     const el = this.canvas.parentElement;
     const w = el.clientWidth, h = el.clientHeight;
     this.renderer.setSize(w, h, false);
+    if (this.composer) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+    }
 
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.width = w; this.height = h;
     const s = h / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
-    for (const p of [this.fireParticles, this.smokeParticles, this.waterParticles, this.steamParticles, this.halos])
+    for (const p of [this.fireParticles, this.smokeParticles, this.waterParticles, this.steamParticles, this.halos, this.flames])
       if (p) p.mat.uniforms.uScale.value = s * this.renderer.getPixelRatio();
   }
 
@@ -696,12 +857,18 @@ export class SceneView {
     }
   }
 
+  setRoof(on) {
+    this.showRoof = on;
+    if (this.roofGroup) this.roofGroup.visible = on;
+  }
+
   setFullWalls(on) { this.fullWalls = on; this.wallHeight = on ? 5.4 : 2.4; this.setSpacing(this.spacing); }
 
   setFloor(f) {
     this.activeFloor = f;
     if (!this.floorGroups) return;
     this.floorGroups.forEach((g, i) => { g.visible = f === null || i <= f; });
+    if (this.piers) this.piers.visible = f === null;
   }
 
   floorVisible(layer) { return this.activeFloor === null || layer <= this.activeFloor; }
@@ -709,7 +876,57 @@ export class SceneView {
   setCity(on) {
     this.showCity = on;
     if (this.cityGroup) this.cityGroup.visible = on;
-    this.carBodies.mesh.visible = on; this.carCabins.mesh.visible = on;
+    for (const m of [this.carBodies, this.carCabins, this.carWheels, this.carLights, this.carTail]) m.mesh.visible = on;
+  }
+
+  // Drifting clouds high above the city (sprites, always facing the camera).
+  _buildClouds() {
+    this.clouds = new THREE.Group();
+    const texes = [cloudTexture(3), cloudTexture(17), cloudTexture(29), cloudTexture(41)];
+    this.cloudMats = texes.map(t => new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false,
+      fog: false, opacity: 0.9, color: 0xffffff }));
+    let seed = 5;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let i = 0; i < 34; i++) {
+      const sp = new THREE.Sprite(this.cloudMats[i % 4]);
+      const a = rnd() * Math.PI * 2, r = 260 + rnd() * 650;
+      sp.position.set(15 + Math.cos(a) * r, 140 + rnd() * 120, 12 + Math.sin(a) * r);
+      const sc = 110 + rnd() * 140;
+      sp.scale.set(sc, sc * 0.5, 1);
+      sp.renderOrder = -0.5;
+      this.clouds.add(sp);
+    }
+    this.scene.add(this.clouds);
+  }
+
+  // Sky / time of day: 'day', 'sunset' or 'night'.
+  setSky(mode) {
+    this.skyMode = mode;
+    this.setNight(mode === 'night');
+    const U = this.skyUniforms;
+    if (mode === 'sunset') {
+      this.sun.position.set(-150, 32, 55);
+      this.sun.color.set(0xff9a55);
+      this.sun.intensity = 1.9;
+      this.hemi.color.set(0xe9b9a0); this.hemi.groundColor.set(0x3e3236); this.hemi.intensity = 0.6;
+      U.uTop.value.set(0x3d5c8f); U.uHorizon.value.set(0xf4a76b); U.uBottom.value.set(0xc9a08a);
+      U.uSunColour.value.set(0xffc58a); U.uSunStrength.value = 1.4;
+      U.uSun.value.set(-150, 32, 55).normalize();
+      this.scene.fog.color.set(0xd9a98c);
+      this.renderer.toneMappingExposure = 1.1;
+      this.scene.environmentIntensity = 0.25;
+      for (const m of this.cloudMats) { m.color.set(0xffc9a0); m.opacity = 0.9; }
+      if (this.cityBuildings) for (const b of this.cityBuildings) b.mats[0].emissiveIntensity = 0.35;
+    } else {
+      this.sun.position.set(-60, 110, 70);
+      U.uSun.value.set(-0.45, 0.75, 0.5).normalize();
+      this.hemi.groundColor.set(0x4a4a3c);
+      for (const m of this.cloudMats) {
+        m.color.set(mode === 'night' ? 0x2a3348 : 0xffffff);
+        m.opacity = mode === 'night' ? 0.35 : 0.9;
+      }
+    }
+    if (this.signMat) this.signMat.emissiveIntensity = mode === 'day' ? 0.15 : 1.4;
   }
 
   setNight(on) {
@@ -717,7 +934,7 @@ export class SceneView {
     // Night power failure: the building's own lights are out, so the scene
     // is lit mostly by moonlight, street lamps and emergency lighting.
     const dark = on && this.powerOut;
-    this.hemi.intensity = on ? (dark ? 0.06 : 0.16) : 1.15;
+    this.hemi.intensity = on ? (dark ? 0.06 : 0.16) : 0.95;
     this.hemi.color.set(on ? 0x5a6c9a : 0xdce8f5);
     this.sun.intensity = on ? (dark ? 0.12 : 0.28) : 2.1;
     this.sun.color.set(on ? 0x9fb4ff : 0xfff1dc);
@@ -730,6 +947,12 @@ export class SceneView {
     U.uSunStrength.value = on ? 0.35 : 1.0;          // the moon at night
     this.stars.visible = on;
     this.renderer.toneMappingExposure = on ? (dark ? 1.0 : 1.25) : 1.05;
+    this.scene.environmentIntensity = on ? 0.04 : 0.35;
+    if (this.bloomPass) {
+      this.bloomPass.strength = on ? 0.32 : 0.45;
+      this.bloomPass.threshold = on ? 1.3 : 1.0;
+      this.bloomPass.radius = on ? 0.2 : 0.5;
+    }
     this.canvas.parentElement.classList.toggle('night', on);
     if (this.cityBuildings) for (const b of this.cityBuildings) b.mats[0].emissiveIntensity = on ? 1.1 : 0;
     if (this.lampHeads) this.lampHeads.material.emissiveIntensity = on ? 2.2 : 0.05;
@@ -750,13 +973,39 @@ export class SceneView {
 
   setPowerOut(on) {
     this.powerOut = on;
-    this.setNight(this.night);
+    this.setSky(this.skyMode || (this.night ? 'night' : 'day'));
   }
 
   setShadows(on) {
     this.renderer.shadowMap.enabled = on;
     this.sun.castShadow = on;
     this.scene.traverse(o => { if (o.material) o.material.needsUpdate = true; });
+  }
+
+  // Camera presets: fly smoothly to a named view. 'tour' orbits slowly.
+  setTour(on) { this.tour = on; }
+
+  viewPreset(name) {
+    if (!this.layout) return;
+    const L = this.layout, S = this.spacing, cx = L.width / 2, cz = L.height / 2;
+    const V = (px, py, pz, tx, ty, tz) => ({ pos: new THREE.Vector3(px, py, pz), target: new THREE.Vector3(tx, ty, tz) });
+    let v = null;
+    if (name === 'overview') v = V(cx - 38, 52, cz + 62, cx, 4, cz + 2);
+    else if (name === 'top') v = V(cx, 95, cz + 0.5, cx, 0, cz);
+    else if (name === 'street') v = V(cx + 46, 9, cz + 52, cx, 9, cz);
+    else if (name === 'hazard') {
+      const c = (this.fireClusters || [])[0];
+      const f = c ? c.f : (this.activeFloor ?? 0);
+      const hx = c ? c.x / c.n : cx, hz = c ? c.y / c.n : cz;
+      const y = f * S + 1;
+      v = V(hx - 16, y + 22, hz + 22, hx, y, hz);
+    } else if (name === 'assembly') {
+      const a = (this.assemblyPos || [])[0] || [cx - 18, cz + 14];
+      v = V(a[0] - 14, 16, a[1] + 20, a[0], 1, a[1]);
+    }
+    if (!v) return;
+    this.follow = null; this.savedView = null;
+    this.flyTo = v;
   }
 
   resetView() {
@@ -795,10 +1044,11 @@ export class SceneView {
   _buildGround() {
     const g = new THREE.Group();
     this.staticGroup.add(g);
+    this.groundGroup = g;
     const c = this.layout.city;
     const [X0, X1, Y0, Y1] = c.bounds;
     const S = c.sidewalk;
-    this._plane(X0 - 200, X1 + 200, Y0 - 200, Y1 + 200, -0.05, 0x7c8076, g);   // land beyond
+    this.landBeyond = this._plane(X0 - 200, X1 + 200, Y0 - 200, Y1 + 200, -0.05, 0x7c8076, g);   // land beyond
     this._plane(X0, X1, Y0, Y1, 0, 0x8e9196, g, { layer: 1, tex: 'paving', tile: 8 });   // paving
     // Office lot lawn.
     this._plane(c.west_avenue[1] + S, c.east_avenue[0] - S, c.north_street[1] + S, c.main_street[0] - S,
@@ -890,19 +1140,134 @@ export class SceneView {
     wall(a, c, a, d);              // west
     wall(b, c, b, d, 0.4, 0.6);    // east, with the way in
     this._trees(g, s.trees);
+    this._buildStreetscape(g);
+  }
+
+  // Decoration only: curbs, planters along the facades, park benches and
+  // bins, and a small car park.
+  _buildStreetscape(g) {
+    const L = this.layout, c = L.city, W = L.width, H = L.height;
+    const [X0, X1, Y0, Y1] = c.bounds;
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const curbMat = new THREE.MeshStandardMaterial({ color: 0xb9bbbd, roughness: 0.9 });
+    const curbs = new Instances(box, curbMat, 16, { shadow: false });
+    for (const [a, b] of [c.main_street, c.north_street])
+      for (const z of [a, b]) curbs.add((X0 + X1) / 2, 0.1, z, X1 - X0, 0.16, 0.28);
+    for (const [a, b] of [c.west_avenue, c.east_avenue])
+      for (const x of [a, b]) curbs.add(x, 0.105, (Y0 + Y1) / 2, 0.28, 0.17, Y1 - Y0);
+    curbs.end();
+    g.add(curbs.mesh);
+
+    // Footpaths: from both side exits round to the main street, a path from
+    // the front of the building, and zebra crossings over the main street.
+    const pathMat = new THREE.MeshStandardMaterial({ color: 0xc9c3b6, roughness: 0.95, polygonOffset: true,
+      polygonOffsetFactor: -3, polygonOffsetUnits: -12 });
+    const paths = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), pathMat, 12, { shadow: false });
+    paths.mesh.receiveShadow = true;
+    const ys = L.exits.filter(e => e[0] === 0).map(e => e[2]);
+    const ey = (Math.min(...ys) + Math.max(...ys)) / 2, sideY = c.main_street[0] - c.sidewalk;
+    const wx = -8, ex = W + 7;
+    paths.add((wx - 1.2 + -0.5) / 2, 0.025, ey, -0.5 - wx + 2.4, 1, 3.2);          // west exit -> west path
+    paths.add(wx, 0.025, (ey + sideY) / 2, 3.2, 1, sideY - ey + 3.2);             // west path -> main street
+    paths.add((W - 0.5 + ex + 1.2) / 2, 0.025, ey, ex - W + 2.9, 1, 3.2);          // east exit -> east path
+    paths.add(ex, 0.025, (ey + sideY) / 2, 3.2, 1, sideY - ey + 3.2);             // east path -> main street
+    paths.add(W / 2 - 0.5, 0.025, (H - 0.5 + sideY) / 2, 5, 1, sideY - H + 0.5);  // front path
+    paths.end();
+    g.add(paths.mesh);
+    const zebra = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0xf0f0ec, polygonOffset: true, polygonOffsetFactor: -8,
+        polygonOffsetUnits: -30 }), 60, { shadow: false });
+    const [ma, mb] = c.main_street;
+    for (const x of [wx, ex, W / 2 - 0.5])
+      for (let z = ma + 0.5; z < mb - 0.3; z += 0.6) zebra.add(x, 0.06, z, 3.0, 1, 0.32);
+    zebra.end();
+    g.add(zebra.mesh);
+
+    // Planters with shrubs and flowers along the north and south facades.
+    const planterMat = new THREE.MeshStandardMaterial({ color: 0x8d8a84, roughness: 0.9 });
+    const soilMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 1 });
+    const shrubMat = new THREE.MeshStandardMaterial({ color: 0x4e8f4f, roughness: 0.85, flatShading: true });
+    const flowerMat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
+    const planters = new Instances(box, planterMat, 4, {});
+    const soil = new Instances(box, soilMat, 4, { shadow: false });
+    const shrubs = new Instances(new THREE.IcosahedronGeometry(0.55, 1), shrubMat, 60, {});
+    const flowers = new Instances(new THREE.SphereGeometry(0.16, 6, 5), flowerMat, 200, { shadow: false });
+    const FLOWER = [0xe2574c, 0xf2c14e, 0xf7f7f7, 0xc265c9];
+    for (const z of [-1.6, H + 0.6]) {
+      planters.add(W / 2 - 0.5, 0.3, z, W - 4, 0.6, 1.3);
+      soil.add(W / 2 - 0.5, 0.61, z, W - 4.3, 0.04, 1.0);
+      for (let x = 2; x < W - 3; x += 2.4) {
+        shrubs.add(x, 0.95, z, 1, 0.85, 1, hash(x | 0, z | 0) * 3, 0, 0);
+        for (let k = 0; k < 3; k++)
+          flowers.add(x + 1.0 + (hash(x | 0, k) - 0.5) * 0.6, 0.72, z + (hash(k, x | 0) - 0.5) * 0.7, 1, 1, 1, 0, 0, 0,
+            FLOWER[(Math.floor(x) + k) % FLOWER.length]);
+      }
+    }
+    planters.end(); soil.end(); shrubs.end(); flowers.end();
+    g.add(planters.mesh, soil.mesh, shrubs.mesh, flowers.mesh);
+
+    // Park benches and litter bins along the park paths.
+    const [px0, px1, py0, py1] = c.park;
+    const pmx = (px0 + px1) / 2, pmy = (py0 + py1) / 2;
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a5a36, roughness: 0.8 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x30353b, roughness: 0.5, metalness: 0.5 });
+    const seats = new Instances(box, woodMat, 60, {});
+    const legs = new Instances(box, ironMat, 120, {});
+    const bins = new Instances(new THREE.CylinderGeometry(0.32, 0.28, 0.9, 10), ironMat, 20, {});
+    const bench = (x, z, alongX) => {
+      const sx = alongX ? 2.2 : 0.6, sz = alongX ? 0.6 : 2.2;
+      seats.add(x, 0.55, z, sx, 0.1, sz);
+      seats.add(x + (alongX ? 0 : 0.28), 0.95, z + (alongX ? 0.28 : 0), alongX ? 2.2 : 0.08, 0.6, alongX ? 0.08 : 2.2);
+      legs.add(x - (alongX ? 0.9 : 0), 0.27, z - (alongX ? 0 : 0.9), 0.1, 0.55, 0.5);
+      legs.add(x + (alongX ? 0.9 : 0), 0.27, z + (alongX ? 0 : 0.9), 0.1, 0.55, 0.5);
+    };
+    for (const dx of [-24, -12, 12, 24]) { bench(pmx + dx, pmy - 1.9, true); bench(pmx + dx + 4, pmy + 1.9, true); }
+    for (const dy of [-5, 5]) { bench(pmx - 1.9, pmy + dy, false); bench(pmx + 1.9, pmy + dy + 2, false); }
+    for (const dx of [-18, 0.5, 18]) bins.add(pmx + dx, 0.45, pmy - 1.6);
+    seats.end(); legs.end(); bins.end();
+    g.add(seats.mesh, legs.mesh, bins.mesh);
+
+    // Small car park east of the office (between the lawn and the next block).
+    const lot = [50, 64, -14, 0];
+    this._plane(lot[0], lot[1], lot[2], lot[3], 0.03, 0x45484e, g, { layer: 6, tex: 'asphalt', tile: 8 });
+    const lines = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0xe8e8e8, polygonOffset: true, polygonOffsetFactor: -6,
+        polygonOffsetUnits: -24 }), 40, { shadow: false });
+    const parkBody = new Instances(box, new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.3 }), 12, {});
+    const parkCab = new Instances(box, new THREE.MeshStandardMaterial({ color: 0x2b3440, roughness: 0.2, metalness: 0.3 }), 12, {});
+    const CARS = [0x3c5aa0, 0xaa2828, 0xdcdce1, 0x28282e, 0x787d84, 0xc8a028];
+    let n = 0;
+    for (const [z0, dir] of [[lot[2] + 0.2, 1], [lot[3] - 0.2, -1]]) {
+      for (let x = lot[0] + 0.5; x <= lot[1] - 0.5 + 1e-6; x += 2.6) {
+        lines.add(x, 0.06, z0 + dir * 2.4, 0.12, 1, 4.6);
+        if (x + 1.3 < lot[1] && hash(x | 0, z0 | 0) > 0.35) {
+          const cx = x + 1.3, cz = z0 + dir * 2.4, col = CARS[n++ % CARS.length];
+          parkBody.add(cx, 0.55, cz, 1.7, 0.7, 3.9, 0, 0, 0, col);
+          parkCab.add(cx, 1.15, cz + dir * 0.15, 1.5, 0.55, 2.0);
+        }
+      }
+    }
+    lines.end(); parkBody.end(); parkCab.end();
+    g.add(lines.mesh, parkBody.mesh, parkCab.mesh);
   }
 
   _trees(group, list) {
-    const trunk = new Instances(new THREE.CylinderGeometry(0.22, 0.3, 3.2, 6),
-      new THREE.MeshStandardMaterial({ color: 0x5c4634 }), list.length);
-    const crown = new Instances(new THREE.IcosahedronGeometry(1.7, 0),
-      new THREE.MeshStandardMaterial({ color: 0x3f7a49, flatShading: true }), list.length * 2);
-    const leaf2 = new THREE.Color(0x4f8f57);
+    const trunk = new Instances(new THREE.CylinderGeometry(0.16, 0.26, 3.2, 7),
+      new THREE.MeshStandardMaterial({ color: 0x5c4634, roughness: 0.9 }), list.length);
+    const crown = new Instances(new THREE.IcosahedronGeometry(1.5, 1),
+      new THREE.MeshStandardMaterial({ roughness: 0.85, flatShading: true }), list.length * 4);
+    const GREENS = [0x3f7a49, 0x4f8f57, 0x5a9a4e, 0x376f45, 0x6aa356];
+    const col = new THREE.Color();
     for (const [x, y] of list) {
-      const h = 0.85 + hash(x | 0, y | 0) * 0.4;
+      const h = 0.85 + hash(x | 0, y | 0) * 0.4, g0 = Math.floor(hash(y | 0, x | 0) * 4);
       trunk.add(x, 1.6 * h, y, 1, h, 1);
-      crown.add(x, 3.9 * h, y, 1.1 * h, 1.15 * h, 1.1 * h, hash(x | 0, 3) * 3, 0, 0);
-      crown.add(x + 0.6, 4.7 * h, y - 0.4, 0.75 * h, 0.8 * h, 0.75 * h, 0, hash(y | 0, 5) * 3, 0, leaf2);
+      // Three overlapping clumps of leaves in slightly different greens.
+      const clumps = [[0, 3.9, 0, 1.15], [0.75, 4.5, -0.4, 0.85], [-0.6, 4.6, 0.45, 0.8], [0.1, 5.3, 0.1, 0.7]];
+      clumps.forEach(([dx, dy, dz, sc], k) => {
+        col.set(GREENS[(g0 + k) % GREENS.length]);
+        crown.add(x + dx * h, dy * h, y + dz * h, sc * h, sc * h * 0.95, sc * h,
+          hash(x | 0, k) * 3, hash(k, y | 0) * 3, 0, col);
+      });
     }
     trunk.end(); crown.end();
     group.add(trunk.mesh, crown.mesh);
@@ -916,9 +1281,13 @@ export class SceneView {
     const extMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ae, roughness: 0.8 });
     const slabMat = new THREE.MeshStandardMaterial({ color: 0x5b636e, roughness: 0.9 });
     const stepMat = new THREE.MeshStandardMaterial({ color: 0xb0aca4, roughness: 0.9 });
-    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x9cc6e6, transparent: true, opacity: 0.24,
-      roughness: 0.05, metalness: 0.1, depthWrite: false, side: THREE.DoubleSide });
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0xa9cfe9, transparent: true, opacity: 0.22,
+      roughness: 0.04, metalness: 0.0, ior: 1.5, specularIntensity: 1.0, clearcoat: 1.0,
+      clearcoatRoughness: 0.05, envMapIntensity: 2.2, depthWrite: false, side: THREE.DoubleSide });
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x55606c, roughness: 0.6 });
+    const capMat = new THREE.MeshStandardMaterial({ color: 0x6b7480, roughness: 0.6 });
+    const bandMat = new THREE.MeshStandardMaterial({ color: 0xe4e7eb, roughness: 0.7 });
+    const plinthMat = new THREE.MeshStandardMaterial({ color: 0x4a4f57, roughness: 0.55, metalness: 0.1 });
     const box = new THREE.BoxGeometry(1, 1, 1);
     const wh = this.wallHeight;
 
@@ -936,7 +1305,7 @@ export class SceneView {
 
       // Floor finish (vertex-coloured rectangles).
       const rects = L.floor_rects.filter(r => r[0] === f);
-      const pos = [], col = [], idx = [];
+      const pos = [], col = [], idx = [], uvs = [];
       const tmp = new THREE.Color();
       rects.forEach(([, x0, x1, y0, y1, hex], i) => {
         tmp.set(hex);
@@ -944,14 +1313,18 @@ export class SceneView {
         // Slightly above the ground floor's lawn/paving planes so the
         // ground-floor finish is not hidden by them.
         pos.push(x0, 0.05, y0, x1, 0.05, y0, x1, 0.05, y1, x0, 0.05, y1);
+        uvs.push(x0 / 2, y0 / 2, x1 / 2, y0 / 2, x1 / 2, y1 / 2, x0 / 2, y1 / 2);
         for (let k = 0; k < 4; k++) col.push(tmp.r, tmp.g, tmp.b);
         idx.push(b, b + 2, b + 1, b, b + 3, b + 2);
       });
       const fg = new THREE.BufferGeometry();
       fg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
       fg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+      fg.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
       fg.setIndex(idx); fg.computeVertexNormals();
-      const floor = new THREE.Mesh(fg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
+      this._floorTex = this._floorTex || floorTexture();
+      const floor = new THREE.Mesh(fg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85,
+        map: this._floorTex }));
       floor.receiveShadow = true;
       g.add(floor);
 
@@ -960,14 +1333,17 @@ export class SceneView {
       const runs = L.walls.filter(w => w[0] === f);
       const inner = new Instances(box, wallMat, runs.length, {});
       const outer = new Instances(box, extMat, runs.length, {});
+      // Dark cap on top of every cut-away wall: reads like an architect's model.
+      const caps = new Instances(box, capMat, runs.length, { shadow: false });
       for (const [, x0, x1, y] of runs) {
         const perimeter = y === 0 || y === H - 1 || x0 === 0 || x1 === W - 1;
         const target = perimeter ? outer : inner;
         const h = perimeter ? Math.min(wh, 2.2) : wh;
         target.add((x0 + x1) / 2, h / 2, y, x1 - x0 + 1, h, 1);
+        caps.add((x0 + x1) / 2, h + 0.04, y, x1 - x0 + 1.04, 0.08, 1.04);
       }
-      inner.end(); outer.end();
-      g.add(inner.mesh, outer.mesh);
+      inner.end(); outer.end(); caps.end();
+      g.add(inner.mesh, outer.mesh, caps.mesh);
 
       // Glass curtain wall with frames above the sill on all four sides.
       const top = S - 0.45, sill = 2.2, gh = top - sill;
@@ -981,21 +1357,41 @@ export class SceneView {
         m.renderOrder = 2;
         g.add(m);
       }
-      const frames = new Instances(box, frameMat, 200, {});
-      for (let x = -0.5; x <= W - 0.5 + 1e-6; x += 3) {
-        frames.add(x, sill + gh / 2, -0.5, 0.18, gh, 0.18);
-        frames.add(x, sill + gh / 2, H - 0.5, 0.18, gh, 0.18);
+      const frames = new Instances(box, frameMat, 400, {});
+      for (let x = -0.5; x <= W - 0.5 + 1e-6; x += 1.5) {
+        const major = Math.abs(((x + 0.5) / 3) % 1) < 1e-6;
+        const t = major ? 0.2 : 0.09;
+        frames.add(x, sill + gh / 2, -0.5, t, gh, t + 0.06);
+        frames.add(x, sill + gh / 2, H - 0.5, t, gh, t + 0.06);
       }
-      for (let y = -0.5; y <= H - 0.5 + 1e-6; y += 3) {
-        frames.add(-0.5, sill + gh / 2, y, 0.18, gh, 0.18);
-        frames.add(W - 0.5, sill + gh / 2, y, 0.18, gh, 0.18);
+      for (let y = -0.5; y <= H - 0.5 + 1e-6; y += 1.5) {
+        const major = Math.abs(((y + 0.5) / 3) % 1) < 1e-6;
+        const t = major ? 0.2 : 0.09;
+        frames.add(-0.5, sill + gh / 2, y, t + 0.06, gh, t);
+        frames.add(W - 0.5, sill + gh / 2, y, t + 0.06, gh, t);
       }
+      // Horizontal transom a third of the way up the glass.
+      const ty = sill + gh * 0.36;
+      frames.add(W / 2 - 0.5, ty, -0.5, W, 0.08, 0.14);
+      frames.add(W / 2 - 0.5, ty, H - 0.5, W, 0.08, 0.14);
+      frames.add(-0.5, ty, H / 2 - 0.5, 0.14, 0.08, H);
+      frames.add(W - 0.5, ty, H / 2 - 0.5, 0.14, 0.08, H);
       frames.add(W / 2 - 0.5, top, -0.5, W, 0.25, 0.25);
       frames.add(W / 2 - 0.5, top, H - 0.5, W, 0.25, 0.25);
       frames.add(-0.5, top, H / 2 - 0.5, 0.25, 0.25, H);
       frames.add(W - 0.5, top, H / 2 - 0.5, 0.25, 0.25, H);
       frames.end();
       g.add(frames.mesh);
+      // Light facade band along each slab edge (spandrel), slightly proud
+      // of the glass, so the floors read clearly from outside.
+      const bands = new Instances(box, bandMat, 4, {});
+      const by = -0.2, bh = 0.62, o = 0.16;
+      bands.add(W / 2 - 0.5, by, -0.5 - o, W + 2 * o + 0.3, bh, 0.3);
+      bands.add(W / 2 - 0.5, by, H - 0.5 + o, W + 2 * o + 0.3, bh, 0.3);
+      bands.add(-0.5 - o, by, H / 2 - 0.5, 0.3, bh, H + 2 * o);
+      bands.add(W - 0.5 + o, by, H / 2 - 0.5, 0.3, bh, H + 2 * o);
+      bands.end();
+      g.add(bands.mesh);
 
       // Stair steps.
       const steps = L.steps.filter(s => s[0] === f);
@@ -1020,7 +1416,7 @@ export class SceneView {
     this.furniture = [];
     for (let f = 0; f < L.floors; f++) {
       const items = L.furniture.filter(it => it[0] === f);
-      const inst = new Instances(box, new THREE.MeshStandardMaterial({ roughness: 0.75 }), items.length * 2, {});
+      const inst = new Instances(box, new THREE.MeshStandardMaterial({ roughness: 0.75 }), items.length * 5, {});
       const index = new Map();
       for (const [, x, y, kind] of items) {
         index.set(`${x},${y}`, { kind, x, y });
@@ -1104,13 +1500,123 @@ export class SceneView {
     // Exits.
     const exitGroup = new THREE.Group();
     this.floorGroups[0].add(exitGroup);
-    const exitMat = new THREE.MeshStandardMaterial({ color: 0x2bd27a, emissive: 0x1aa85c, emissiveIntensity: 0.9 });
+    const exitMat = new THREE.MeshStandardMaterial({ color: 0x2bd27a, emissive: 0x1aa85c, emissiveIntensity: 1.6 });
     for (const [, x, y] of L.exits) {
       const post = new THREE.Mesh(box, exitMat);
       post.scale.set(x === 0 || x === W - 1 ? 0.25 : 1, 0.35, x === 0 || x === W - 1 ? 1 : 0.25);
       post.position.set(x, 3.3, y);
       exitGroup.add(post);
     }
+    this._buildDecor(plinthMat);
+  }
+
+  // Decoration only (no effect on the model): plants and rugs in the rooms,
+  // a stone plinth, entrance canopies and the building's name sign.
+  _buildDecor(plinthMat) {
+    const L = this.layout, W = L.width, H = L.height, S = this.spacing;
+    const bandMat2 = new THREE.MeshStandardMaterial({ color: 0xe4e7eb, roughness: 0.7 });
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const furn = new Set(L.furniture.map(([f, x, y]) => `${f},${x},${y}`));
+    const potGeo = new THREE.CylinderGeometry(0.2, 0.15, 0.42, 10);
+    const leafGeo = new THREE.IcosahedronGeometry(0.42, 1);
+    const RUG = [0x6d5a4b, 0x4c5d70, 0x5d6b57, 0x7a5c5c];
+    for (let f = 0; f < L.floors; f++) {
+      const rooms = (L.room_boxes || []).filter(r => r[0] === f);
+      const pots = new Instances(potGeo, new THREE.MeshStandardMaterial({ color: 0xd7d2c8, roughness: 0.6 }), rooms.length * 2, {});
+      const leaves = new Instances(leafGeo, new THREE.MeshStandardMaterial({ color: 0x3f8a4c, roughness: 0.8, flatShading: true }),
+        rooms.length * 4, {});
+      const rugs = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
+        new THREE.MeshStandardMaterial({ roughness: 1, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 }),
+        rooms.length, { shadow: false });
+      rugs.mesh.receiveShadow = true;
+      for (const [, x0, y0, x1, y1, name] of rooms) {
+        if (/server|storage|archive|restroom|print/i.test(name)) continue;
+        // A potted plant in two opposite corners that are free of furniture.
+        for (const [cx, cy] of [[x0, y0], [x1, y1]]) {
+          if (furn.has(`${f},${cx},${cy}`)) continue;
+          const ox = cx === x0 ? -0.18 : 0.18, oy = cy === y0 ? -0.18 : 0.18;
+          pots.add(cx + ox, 0.26, cy + oy);
+          leaves.add(cx + ox, 0.78, cy + oy, 1, 1.15, 1, hash(cx, cy, f) * 3, 0, 0);
+          leaves.add(cx + ox + 0.12, 1.05, cy + oy - 0.08, 0.7, 0.8, 0.7, 0, hash(cy, cx, f) * 3, 0);
+        }
+        // A rug in meeting rooms, offices of managers and the lobby.
+        if (/meeting|board|training|lobby|director|manager/i.test(name) && x1 - x0 >= 4 && y1 - y0 >= 4) {
+          rugs.add((x0 + x1) / 2, 0.056, (y0 + y1) / 2, x1 - x0 - 1.4, 1, y1 - y0 - 1.4, 0, 0, 0,
+            RUG[Math.floor(hash(x0, y0, f) * RUG.length)]);
+        }
+      }
+      pots.end(); leaves.end(); rugs.end();
+      this.floorGroups[f].add(pots.mesh, leaves.mesh, rugs.mesh);
+    }
+    const g0 = this.floorGroups[0];
+    // Dark stone plinth around the ground floor (gaps at the doors).
+    const exitRows = new Set(L.exits.map(([, , y]) => y));
+    const pl = new Instances(box, plinthMat, 80, {});
+    const ph = 0.45, o = 0.2;
+    pl.add(W / 2 - 0.5, ph / 2, -0.5 - o, W + 0.8, ph, 0.4);
+    pl.add(W / 2 - 0.5, ph / 2, H - 0.5 + o, W + 0.8, ph, 0.4);
+    for (const xs of [-0.5 - o, W - 0.5 + o]) {
+      for (let y = 0; y < H; y++) {
+        if (exitRows.has(y) || exitRows.has(y - 1) || exitRows.has(y + 1)) continue;
+        pl.add(xs, ph / 2, y, 0.4, ph, 1.0);
+      }
+    }
+    pl.end();
+    g0.add(pl.mesh);
+    // Entrance canopies over the side doors.
+    const ys = [...exitRows], yc = (Math.min(...ys) + Math.max(...ys)) / 2, span = ys.length + 2.4;
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x2b3440, roughness: 0.4, metalness: 0.4 });
+    const can = new Instances(box, canopyMat, 8, {});
+    for (const [x, d] of [[-0.5, -1], [W - 0.5, 1]]) {
+      can.add(x + d * 1.5, 3.1, yc, 3.0, 0.16, span);
+      can.add(x + d * 2.85, 1.55, yc - span / 2 + 0.25, 0.12, 3.1, 0.12);
+      can.add(x + d * 2.85, 1.55, yc + span / 2 - 0.25, 0.12, 3.1, 0.12);
+    }
+    can.end();
+    g0.add(can.mesh);
+    // Stone corner piers running the full height of the building.
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0xbfbab1, roughness: 0.75 });
+    const total = L.floors * S - 0.45;
+    const piers = new Instances(box, pierMat, 4, {});
+    for (const [px, pz] of [[-0.5, -0.5], [W - 0.5, -0.5], [-0.5, H - 0.5], [W - 0.5, H - 0.5]])
+      piers.add(px, total / 2, pz, 0.85, total + 0.3, 0.85);
+    piers.end();
+    this.staticGroup.add(piers.mesh);
+    this.piers = piers.mesh;
+    // Low parapet around the roof edge (keeps the top floor visible) and an
+    // optional flat roof with plant, switched on with the Roof button.
+    const top = this.floorGroups[L.floors - 1];
+    const par = new Instances(box, bandMat2, 4, {});
+    const ry = S - 0.45 + 0.3;
+    par.add(W / 2 - 0.5, ry, -0.5 - 0.16, W + 0.6, 0.6, 0.32);
+    par.add(W / 2 - 0.5, ry, H - 0.5 + 0.16, W + 0.6, 0.6, 0.32);
+    par.add(-0.5 - 0.16, ry, H / 2 - 0.5, 0.32, 0.6, H + 0.6);
+    par.add(W - 0.5 + 0.16, ry, H / 2 - 0.5, 0.32, 0.6, H + 0.6);
+    par.end();
+    top.add(par.mesh);
+    const roof = new THREE.Group();
+    const roofSlab = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ color: 0x7b828b, roughness: 0.9 }));
+    roofSlab.scale.set(W + 0.2, 0.35, H + 0.2);
+    roofSlab.position.set(W / 2 - 0.5, S - 0.45 + 0.18, H / 2 - 0.5);
+    roofSlab.castShadow = true; roofSlab.receiveShadow = true;
+    roof.add(roofSlab);
+    const plantMat = new THREE.MeshStandardMaterial({ color: 0xa7adb4, roughness: 0.5, metalness: 0.4 });
+    for (const [x, z, sx, sz, h] of [[6, 5, 4, 3, 1.6], [22, 6, 3, 3, 1.2], [8, 18, 5, 2.4, 1.0], [22, 18, 2.4, 2.4, 2.2]]) {
+      const u = new THREE.Mesh(box, plantMat);
+      u.scale.set(sx, h, sz); u.position.set(x, S - 0.45 + 0.35 + h / 2, z);
+      u.castShadow = true;
+      roof.add(u);
+    }
+    roof.visible = !!this.showRoof;
+    top.add(roof);
+    this.roofGroup = roof;
+    // Name sign on the street side (above the ground floor).
+    const signMat = new THREE.MeshStandardMaterial({ map: signTexture('CS 3110 OFFICE BUILDING'),
+      emissive: 0xffffff, emissiveMap: signTexture('CS 3110 OFFICE BUILDING'), emissiveIntensity: 0.15, roughness: 0.5 });
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(12, 1.1), signMat);
+    sign.position.set(W / 2 - 0.5, -0.2, H - 0.5 + 0.33);
+    (this.floorGroups[1] || g0).add(sign);
+    this.signMat = signMat;
   }
 
   _drawFurniture(f, states) {
@@ -1131,6 +1637,23 @@ export class SceneView {
       const s = 1 - 2 * inset;
       inst.add(x, h / 2, y, s, h, s, 0, 0, 0, c);
       if (kind === 'chair') inst.add(x, h + 0.45, y - 0.24, 0.56, 0.9, 0.12, 0, 0, 0, c);
+      if (state === 'destroyed' || state === 'burning') continue;
+      // Small details: a computer on each desk, paper on printers, books.
+      if (kind === 'desk') {
+        inst.add(x, h + 0.3, y - 0.12, 0.5, 0.42, 0.05, 0, 0, 0, MONITOR);
+        inst.add(x, h + 0.06, y - 0.06, 0.12, 0.12, 0.12, 0, 0, 0, MONITOR);
+        inst.add(x, h + 0.02, y + 0.18, 0.42, 0.03, 0.14, 0, 0, 0, KEYBOARD);
+      } else if (kind === 'reception_desk') {
+        inst.add(x, h + 0.25, y, 0.45, 0.36, 0.05, 0, 0, 0, MONITOR);
+      } else if (kind === 'printer') {
+        inst.add(x, h + 0.04, y, 0.42, 0.06, 0.3, 0, 0, 0, PAPER);
+      } else if (kind === 'bookshelf') {
+        const k = Math.floor(hash(x, y, f) * BOOKS.length);
+        inst.add(x, h * 0.35, y, s + 0.02, 0.32, s * 0.7, 0, 0, 0, BOOKS[k]);
+        inst.add(x, h * 0.7, y, s + 0.02, 0.3, s * 0.7, 0, 0, 0, BOOKS[(k + 2) % BOOKS.length]);
+      } else if (kind === 'conference_table') {
+        inst.add(x, h + 0.01, y, s * 0.96, 0.02, s * 0.96, 0, 0, 0, TABLETOP);
+      }
     }
     inst.end();
   }
@@ -1144,6 +1667,7 @@ export class SceneView {
     const lit = litWindowTexture();
     const roofMat = new THREE.MeshStandardMaterial({ color: 0x5a5d63, roughness: 0.95 });
     this.cityBuildings = [];
+    const details = [];
     for (const [x0, x1, y0, y1, h, hex] of c.buildings) {
       const w = x1 - x0, d = y1 - y0;
       const geo = new THREE.BoxGeometry(w, h, d);
@@ -1156,15 +1680,48 @@ export class SceneView {
           uv.setXY(i, uv.getX(i) * along / 8, uv.getY(i) * h / 4);
         }
       }
-      const wall = new THREE.MeshStandardMaterial({ color: hex, map: tex, roughness: 0.75, transparent: true,
+      const wall = new THREE.MeshStandardMaterial({ color: hex, map: tex, roughness: 0.75, transparent: false,
         opacity: 1, emissive: 0xffe2b0, emissiveMap: lit, emissiveIntensity: 0 });
-      const roof = roofMat.clone(); roof.transparent = true;
+      const roof = roofMat.clone(); roof.transparent = false;
       const mesh = new THREE.Mesh(geo, [wall, wall, roof, roof, wall, wall]);
       mesh.position.set((x0 + x1) / 2, h / 2, (y0 + y1) / 2);
       mesh.castShadow = true; mesh.receiveShadow = true;
       g.add(mesh);
       this.cityBuildings.push({ mesh, mats: [wall, roof], box: new THREE.Box3().setFromObject(mesh) });
+      details.push([x0, x1, y0, y1, h]);
     }
+    // Roof parapets, rooftop plant (air conditioning, water tanks) and shop
+    // awnings at street level make the blocks look less like plain boxes.
+    const parapet = new Instances(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0x6c7078, roughness: 0.9 }), details.length * 4, {});
+    const units = new Instances(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ color: 0xa3a8ae, roughness: 0.5, metalness: 0.4 }), details.length * 3, {});
+    const tanks = new Instances(new THREE.CylinderGeometry(1, 1, 1, 12),
+      new THREE.MeshStandardMaterial({ color: 0x7d8790, roughness: 0.5, metalness: 0.3 }), details.length, {});
+    const awnings = new Instances(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({ roughness: 0.8 }), details.length, { shadow: false });
+    const AWN = [0x2f6f5a, 0x8c3a32, 0x2f4f7a, 0x9a7a2f, 0x4f4f57];
+    details.forEach(([x0, x1, y0, y1, h], i) => {
+      const w = x1 - x0, d = y1 - y0, cx = (x0 + x1) / 2, cz = (y0 + y1) / 2;
+      // Remember which instances belong to this block, so they can be hidden
+      // together with it when it is faded out of the way of the camera.
+      const own = [];
+      const put = (inst, ...a) => { const k = inst.add(...a); if (k >= 0) own.push([inst, k]); };
+      put(parapet, cx, h + 0.45, y0 + 0.2, w, 0.9, 0.4);
+      put(parapet, cx, h + 0.45, y1 - 0.2, w, 0.9, 0.4);
+      put(parapet, x0 + 0.2, h + 0.45, cz, 0.4, 0.9, d);
+      put(parapet, x1 - 0.2, h + 0.45, cz, 0.4, 0.9, d);
+      const r = hash(i, 7);
+      put(units, cx - w * 0.2, h + 0.8, cz + d * 0.15, 3.2, 1.6, 2.2);
+      put(units, cx + w * 0.22, h + 0.6, cz - d * 0.2, 2.0, 1.2, 2.0);
+      if (r > 0.4) put(tanks, cx + w * 0.15, h + 1.6, cz + d * 0.25, 1.4, 3.2, 1.4);
+      put(awnings, cx, 3.6, cz, w + 1.2, 0.35, d + 1.2, 0, 0, 0, AWN[i % AWN.length]);
+      this.cityBuildings[i].extras = own.map(([inst, k]) => {
+        const m = new THREE.Matrix4(); inst.mesh.getMatrixAt(k, m); return [inst.mesh, k, m];
+      });
+    });
+    parapet.end(); units.end(); tanks.end(); awnings.end();
+    g.add(parapet.mesh, units.mesh, tanks.mesh, awnings.mesh);
     this._trees(g, c.trees);
     // Street lamps along the main and north streets.
     const lampPos = [];
@@ -1231,6 +1788,12 @@ export class SceneView {
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     this.carBodies = new Instances(boxGeo, std({ metalness: 0.3, roughness: 0.45 }), 400);
     this.carCabins = new Instances(boxGeo, std({ metalness: 0.2, roughness: 0.25 }), 400);
+    this.carWheels = new Instances(new THREE.CylinderGeometry(1, 1, 1, 12).rotateX(Math.PI / 2),
+      std({ color: 0x1c1d20, roughness: 0.8 }), 1600, { shadow: false });
+    this.carLights = new Instances(boxGeo, new THREE.MeshStandardMaterial({ color: 0xfff4d6, emissive: 0xfff0c8,
+      emissiveIntensity: 1.2 }), 800, { shadow: false });
+    this.carTail = new Instances(boxGeo, new THREE.MeshStandardMaterial({ color: 0xd8261c, emissive: 0xd8261c,
+      emissiveIntensity: 0.9 }), 800, { shadow: false });
     this.char = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
       new THREE.MeshStandardMaterial({ roughness: 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 }),
       3000, { shadow: false });
@@ -1269,10 +1832,16 @@ export class SceneView {
     this.layerTiles = new Instances(new THREE.PlaneGeometry(1, 1).rotateX(Math.PI / 2),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }),
       3000, { shadow: false });
+    // Hot smoke layer under the ceiling: a translucent volume from the layer's
+    // lower edge up to the ceiling, so its depth can be seen at a glance.
+    this.layerVol = new Instances(new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2, depthWrite: false }),
+      3000, { shadow: false });
+    this.layerVol.mesh.renderOrder = 4;
     // Earthquake: debris on the floors, falling objects, toppled furniture,
     // jammed doors and damaged stairs.
     this.debrisParts = new Instances(boxGeo, std({ roughness: 0.95 }), 4000);
-    this.dyn = [this.debrisParts, this.layerTiles, this.heatTiles, this.discs, this.rings, this.phones, this.stretchers, this.carBodies, this.carCabins, this.char,
+    this.dyn = [this.carWheels, this.carLights, this.carTail, this.debrisParts, this.layerTiles, this.layerVol, this.heatTiles, this.discs, this.rings, this.phones, this.stretchers, this.carBodies, this.carCabins, this.char,
       this.glow, this.posts, this.barriers, this.smokeFloor, this.ladderParts, this.wheels,
       this.chairParts, this.markers];
     for (const o of this.dyn) this.scene.add(o.mesh);
@@ -1281,7 +1850,10 @@ export class SceneView {
     this.halos = new Particles(800, THREE.AdditiveBlending);
     this.halos.points.renderOrder = 7;
     this.scene.add(this.halos.points);
-    this.smokeParticles = new Particles(7000, THREE.NormalBlending);
+    this.smokeParticles = new Particles(7000, THREE.NormalBlending, true, 'puff');
+    this.flames = new Particles(5000, THREE.NormalBlending, true, 'flame');
+    this.flames.points.renderOrder = 6;
+    this.scene.add(this.flames.points);
     this.waterParticles = new Particles(7000, THREE.NormalBlending);
     this.steamParticles = new Particles(3000, THREE.NormalBlending);
     this.smokeParticles.points.renderOrder = 5;
@@ -1434,9 +2006,59 @@ export class SceneView {
   }
 
   _label(text, cls, x, y, z) {
-    if (!this.showLabels) return;
-    const v = this._v.set(x, y, z).project(this.camera);
+    if (!this.showLabels || this.attract) return;
+    const v = this._v.set(x, y, z);
+    const dist = this.camera.position.distanceTo(v);
+    v.project(this.camera);
     if (v.z > 1 || v.x < -1.1 || v.x > 1.1 || v.y < -1.1 || v.y > 1.1) return;
+    this.labelQueue.push({ text, cls, sx: (v.x + 1) / 2 * this.width, sy: (1 - v.y) / 2 * this.height,
+      dist, prio: labelPriority(cls) });
+  }
+
+  // Smart labels: the most important labels are placed first; a label that
+  // would overlap one already placed is moved up a little, and if there is
+  // still no room it is left out. Less important labels fade with distance.
+  _layoutLabels() {
+    const q = this.labelQueue;
+    if (!q || !q.length) return;
+    q.sort((a, b) => b.prio - a.prio || a.dist - b.dist);
+    // Keep labels out from under the toolbars and panels drawn on the view.
+    if (!this._uiRects || this.frame % 30 === 0) {
+      const base = this.canvas.getBoundingClientRect();
+      this._uiRects = [];
+      for (const el of this.canvas.parentElement.querySelectorAll('.overlay')) {
+        if (el.offsetParent === null || el.id === 'toast') continue;
+        for (const c of el.id === 'viewTools' ? el.querySelectorAll('.btn-group, .spacing') : [el]) {
+          if (c.offsetParent === null) continue;
+          const r = c.getBoundingClientRect();
+          if (r.width && r.height) this._uiRects.push({ x0: r.left - base.left, x1: r.right - base.left,
+            y0: r.top - base.top, y1: r.bottom - base.top });
+        }
+      }
+    }
+    const placed = [...this._uiRects];
+    const free = (r) => placed.every(p => r.x1 < p.x0 || r.x0 > p.x1 || r.y1 < p.y0 || r.y0 > p.y1);
+    for (const L of q) {
+      const sign = L.cls.startsWith('sign');
+      const w = L.text.length * (sign ? 7.6 : 6.6) + (sign ? 18 : 12), h = sign ? 21 : 18;
+      let ok = null;
+      for (const dy of [0, -(h + 2), h + 2, -2 * (h + 2)]) {
+        const r = { x0: L.sx - w / 2 - 2, x1: L.sx + w / 2 + 2, y0: L.sy - h + dy - 2, y1: L.sy + dy + 2 };
+        if (free(r)) { ok = { r, dy }; break; }
+      }
+      if (!ok) continue;
+      // Fade minor labels that are far away; hide them when very far.
+      let op = 1;
+      if (L.prio < 4) {
+        op = L.dist < 90 ? 1 : Math.max(0, 1 - (L.dist - 90) / 110);
+        if (op < 0.25) continue;
+      }
+      placed.push(ok.r);
+      this._placeLabel(L.text, L.cls, L.sx, L.sy + ok.dy, op);
+    }
+  }
+
+  _placeLabel(text, cls, sx, sy, op) {
     let el = this.labelPool[this.labelUsed];
     if (!el) {
       el = document.createElement('div');
@@ -1448,7 +2070,8 @@ export class SceneView {
     const c = 'lbl ' + cls;
     if (el._c !== c) { el.className = c; el._c = c; }
     el.style.display = '';
-    el.style.transform = `translate(${((v.x + 1) / 2 * this.width).toFixed(1)}px, ${((1 - v.y) / 2 * this.height).toFixed(1)}px) translate(-50%, -100%)`;
+    el.style.opacity = op < 1 ? op.toFixed(2) : '';
+    el.style.transform = `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%)`;
   }
 
   // Person under the mouse (occupant, firefighter or paramedic), or null.
@@ -1534,7 +2157,7 @@ export class SceneView {
     }
     // Flying back to the earlier view after following someone.
     if (this.flyTo && !this.follow) {
-      const k = Math.min(1, dt * 4);
+      const k = Math.min(1, dt * (this.flyTo.speed || 4));
       this.camera.position.lerp(this.flyTo.pos, k);
       this.controls.target.lerp(this.flyTo.target, k);
       if (this.camera.position.distanceTo(this.flyTo.pos) < 0.2) {
@@ -1543,13 +2166,24 @@ export class SceneView {
         this.flyTo = null;
       }
     }
+    if (this.attract && this._wordmark) { this._editorialCamera(dt); this._editorialFog(); }
+    if (this.tour && !this.follow && !this.flyTo) {
+      // Guided tour: a slow orbit around the building.
+      const tg = this.controls.target, cp = this.camera.position;
+      const a = dt * (this.attract ? 0.045 : 0.12), dx = cp.x - tg.x, dz = cp.z - tg.z;
+      cp.x = tg.x + dx * Math.cos(a) - dz * Math.sin(a);
+      cp.z = tg.z + dx * Math.sin(a) + dz * Math.cos(a);
+    }
     this.controls.update();
     this.labelUsed = 0;
+    this.labelQueue = [];
     const st = this.state;
     if (st && this.layout) this._updateDynamic(st, dt);
+    this._layoutLabels();
     for (let i = this.labelUsed; i < this.labelPool.length; i++) this.labelPool[i].style.display = 'none';
     this._ghostCity();
     this.sky.position.copy(this.camera.position);
+    if (this.clouds) this.clouds.rotation.y += dt * 0.004;
     this.stars.position.copy(this.camera.position);
     // Earthquake: shake the view in proportion to the floor acceleration of
     // the floor being looked at (or the top floor in the all-floors view).
@@ -1564,8 +2198,40 @@ export class SceneView {
       this.camera.position.y += a * 0.4 * Math.sin(w * 29.3);
       this.camera.position.z += a * (Math.cos(w * 19.7) + 0.5 * Math.sin(w * 41.3));
     }
-    this.renderer.render(this.scene, this.camera);
+    if (this.attract && this.previewLight) {
+      if (this.previewLight) this.previewLight.intensity = this.preview === 'fire'
+        ? 260 * (0.75 + 0.25 * Math.sin(this.time * 17) * Math.sin(this.time * 7.3)) : 0;
+    }
+    // Heatmaps keep their exact legend colours: drawn without post-processing.
+    const post = this.effects && this.composer && !(this.state && this.state.heatmap);
+    for (const p of [this.fireParticles, this.smokeParticles, this.waterParticles, this.steamParticles, this.halos, this.flames]) {
+      p.mat.uniforms.uLinear.value = post ? 1 : 0;
+      p.mat.uniforms.uTime.value = this.time;
+    }
+    this.smokeParticles.mat.uniforms.uBoost.value = 1.7;
+    if (post) {
+      this.aoPass.enabled = this.quality === 'high';
+      this.composer.render(dt);
+      this._watchSpeed(now);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     if (shook) this.camera.position.copy(shook);
+  }
+
+  // If ambient occlusion makes the view slow on this computer, drop it
+  // (bloom stays) and tell the app, so the frame rate stays usable.
+  _watchSpeed(now) {
+    if (this.quality !== 'high' || this.autoChecked) return;
+    const ft = this._frameTimes;
+    ft.push(now);
+    if (ft.length < 90) return;
+    const fps = (ft.length - 1) * 1000 / (ft[ft.length - 1] - ft[0]);
+    this.autoChecked = true;
+    if (fps < 24) {
+      this.quality = 'medium';
+      if (this.onQuality) this.onQuality('medium', fps);
+    }
   }
 
   _ghostCity() {
@@ -1579,8 +2245,14 @@ export class SceneView {
       const blocking = p && eye.distanceTo(hit) < dist;
       const o = blocking ? 0.22 : 1;
       if (b.mats[0].opacity !== o) {
-        for (const m of b.mats) { m.opacity = o; m.depthWrite = o === 1; }
+        // Opaque blocks stay in the opaque pass (needed for the landing page
+        // wordmark, which is drawn between the city and the office).
+        for (const m of b.mats) { m.opacity = o; m.depthWrite = o === 1; m.transparent = o < 1; m.needsUpdate = true; }
         b.mesh.castShadow = o === 1;
+        for (const [mesh, k, mat] of b.extras || []) {
+          mesh.setMatrixAt(k, o === 1 ? mat : ZERO_MATRIX);
+          mesh.instanceMatrix.needsUpdate = true;
+        }
       }
     }
   }
@@ -1626,7 +2298,7 @@ export class SceneView {
 
     // Particle buffers are filled from here on (earthquake dust, fire,
     // smoke, steam).
-    this.fireParticles.begin(); this.smokeParticles.begin(); this.steamParticles.begin();
+    this.fireParticles.begin(); this.smokeParticles.begin(); this.steamParticles.begin(); this.flames.begin();
     // ---- earthquake damage -------------------------------------------
     if (st.quake) this._quake(st.quake, st.t, vis, S);
     else this.quakeShake = null;
@@ -1927,7 +2599,12 @@ export class SceneView {
       const base = f * S;
       const flick = 0.85 + 0.15 * Math.sin(t * 9 + x * 2.1 + y * 1.3);
       this.glow.add(x, base + 0.08, y, 1.2 * flick, 1, 1.2 * flick);
-      for (let k = 0; k < 4; k++) {
+      // A tall tongue of flame on every burning cell.
+      {
+        const ph = hash(x, y, f * 3 + 1), sz = 2.3 + ph * 1.6;
+        this.flames.add(x + (ph - 0.5) * 0.4, base + sz * 0.42, y + (hash(y, x, f) - 0.5) * 0.4, 1, 1, 1, 0.95, sz);
+      }
+      for (let k = 0; k < 2; k++) {
         const ph = hash(x, y, f * 7 + k);
         const u = (t * (0.9 + ph * 0.5) + ph) % 1;
         const jx = (hash(x, y, k + 11) - 0.5) * 0.8 + Math.sin(t * 3 + ph * 6) * 0.12 * u;
@@ -1943,6 +2620,24 @@ export class SceneView {
     }
     clusters.sort((a, b) => b.n - a.n);
     this.fireClusters = clusters;
+    // Large flames over the heart of each fire, and glowing embers rising.
+    for (const c of clusters.slice(0, 6)) {
+      const cx = c.x / c.n, cy = c.y / c.n, base = c.f * S;
+      const big = Math.min(5, 1 + Math.floor(c.n / 10));
+      const sz = Math.min(11, 3.6 + Math.sqrt(c.n) * 1.15);
+      for (let k = 0; k < big; k++) {
+        const a = hash(k, c.f, 21) * 6.283, r = Math.min(3.5, Math.sqrt(c.n) * 0.45) * hash(k, 5, c.f);
+        const s2 = sz * (0.75 + 0.35 * hash(c.f, k, 9));
+        this.flames.add(cx + Math.cos(a) * r, base + s2 * 0.42, cy + Math.sin(a) * r, 1, 1, 1, 0.9, s2);
+      }
+      const embers = Math.min(40, 8 + c.n);
+      for (let k = 0; k < embers; k++) {
+        const ph = hash(k, c.f, 33), u = (t * (0.25 + ph * 0.2) + ph) % 1;
+        const sw = Math.sin(t * 2 + ph * 9) * 1.2 * u;
+        fp.add(cx + (hash(k, 7, c.f) - 0.5) * 4 + sw, base + 1 + u * (10 + ph * 8), cy + (hash(7, k, c.f) - 0.5) * 4,
+          1, 0.65 + 0.3 * (1 - u), 0.2, 0.9 * (1 - u), 0.22 + 0.12 * ph);
+      }
+    }
     // Smoke pouring out of the windows above each fire and rising over the roof.
     for (const c of clusters.slice(0, 4)) {
       const cx = c.x / c.n, cy = c.y / c.n;
@@ -1959,10 +2654,10 @@ export class SceneView {
         const nx = side === 2 ? -out : side === 3 ? out : 0, nz = side === 0 ? -out : side === 1 ? out : 0;
         const wind = u * 14;
         const spread = (hash(k, 9, c.f) - 0.5) * (1.5 + u * 10);
-        const shade = 0.22 + u * 0.28;
+        const shade = 0.12 + u * 0.26;
         sp.add(ox + nx + wind + (side < 2 ? spread : 0), c.f * S + S * 0.7 + rise,
           oz + nz + (side >= 2 ? spread : 0) - wind * 0.3,
-          shade, shade, shade + 0.03, (1 - u * u) * 0.7 * Math.min(1, 0.3 + c.n / 20), 4 + u * 14);
+          shade, shade * 0.97, shade * 0.95, (1 - u * u) * 0.8 * Math.min(1, 0.3 + c.n / 20), 5 + u * 18);
       }
     }
     this.fireLights.forEach((l, i) => {
@@ -1994,6 +2689,10 @@ export class SceneView {
       // Lower edge of the layer: a faint sheet showing how far down it has come.
       if (v > 0.12 && !st.heatmap) this.layerTiles.add(x, f * S + edge + 0.05, y, 1, 1, 1, 0, 0, 0,
         dark.setRGB(0.2 + 0.1 * (1 - v), 0.2 + 0.1 * (1 - v), 0.22));
+      if (v > 0.08 && !st.heatmap && depth > 0.3) {
+        const g = 0.30 - 0.18 * v;
+        this.layerVol.add(x, f * S + edge + depth / 2, y, 1, depth, 1, 0, 0, 0, dark.setRGB(g, g, g + 0.015));
+      }
       // The floor gets darker under thick smoke (less light reaches it).
       const k = 1 - 0.45 * v;
       this.smokeFloor.add(x, f * S + 0.072, y, 1, 1, 1, 0, 0, 0, dark.setRGB(k, k, k * 1.02));
@@ -2012,7 +2711,11 @@ export class SceneView {
         const out = 0.4 + Math.min(u, 0.4) * 2.2;
         fp.add(ox + nx * out + (ph - 0.5) * 0.9 * (ny !== 0), base + u * 6.5,
           oy + ny * out + (hash(y, x, k) - 0.5) * 0.9 * (nx !== 0),
-          1, 0.78 - u * 0.55, 0.32 - u * 0.3, (1 - u) * 0.85, (3.0 - u * 1.2) * (0.6 + 0.4 * flame));
+          1, 0.78 - u * 0.55, 0.32 - u * 0.3, (1 - u) * 0.6, (2.4 - u * 1.0) * (0.6 + 0.4 * flame));
+        if (k < 2) {
+          const fs = (4.5 + ph * 2.5) * (0.5 + 0.5 * flame);
+          this.flames.add(ox + nx * 0.9, base + fs * 0.42, oy + ny * 0.9, 1, 1, 1, 0.9, fs);
+        }
       }
       for (let k = 0; k < 2; k++) {
         const u = (t * 0.22 + hash(x, y, 7 + k)) % 1;
@@ -2032,7 +2735,7 @@ export class SceneView {
           0.5 * fade * (1 - rise / 2.7), 1.2 + rise * 0.6);
       }
     }
-    fp.end(); sp.end(); wp.end();
+    fp.end(); sp.end(); wp.end(); this.flames.end();
 
     // ---- sprinklers ---------------------------------------------------------------
     // Every head is drawn under the ceiling: a drop pipe, a red glass bulb and
@@ -2118,12 +2821,8 @@ export class SceneView {
     if (this.showCity) {
       const allCars = st.cars.concat(this.parked);
       const cc = new THREE.Color(), glass = new THREE.Color(0x56708a);
-      for (const [x, y, hx, hy, hex] of allCars) {
-        const ang = -Math.atan2(hy, hx);
-        cc.set(hex);
-        this.carBodies.add(x, 0.75, y, 4.4, 1.05, 2.0, 0, ang, 0, cc);
-        this.carCabins.add(x - hx * 0.3, 1.6, y - hy * 0.3, 2.3, 0.75, 1.8, 0, ang, 0, glass);
-      }
+      for (const [x, y, hx, hy, hex] of allCars) this._car(x, y, hx, hy, cc.set(hex), glass);
+      if (this.attract) this._attractCity(t, cc, glass, PANTS);
       for (const [id, x, y, watching, hex, phone, moving, quake] of st.peds) {
         const d = this._smooth('p' + id, x, 0, y, dt, quake === 2 ? 7 : 4);
         if (watching && !quake) towardBuilding(d);
@@ -2143,6 +2842,7 @@ export class SceneView {
     // ---- signs -------------------------------------------------------------------
     const site = L.site;
     for (const [x, y] of site.assembly) this._label('ASSEMBLY POINT', 'sign assembly', x, 4.4, y);
+    this.assemblyPos = site.assembly;
     const ss = st.site_state || { triage: false, holding: 0 };
     if (ss.triage) this._label('TRIAGE', 'sign triage', site.triage[0], 4.4, site.triage[1]);
     if (ss.holding > 0) {
@@ -2325,6 +3025,223 @@ export class SceneView {
       }
     }
     this.quakeShake = q.g > 0.005 ? q.pfa : null;
+  }
+
+  // One car: body, cabin, four wheels, head- and tail-lights.
+  _car(x, y, hx, hy, colour, glass) {
+    const ang = -Math.atan2(hy, hx);
+    const hl = Math.hypot(hx, hy) || 1, fx = hx / hl, fy = hy / hl;
+    this.carBodies.add(x, 0.8, y, 4.4, 0.95, 2.0, 0, ang, 0, colour);
+    this.carCabins.add(x - fx * 0.3, 1.6, y - fy * 0.3, 2.3, 0.7, 1.8, 0, ang, 0, glass);
+    for (const a of [-1.45, 1.45]) for (const b of [-0.95, 0.95])
+      this.carWheels.add(x + fx * a - fy * b, 0.42, y + fy * a + fx * b, 0.42, 0.28, 0.42, 0, ang, 0);
+    for (const b of [-0.65, 0.65]) {
+      this.carLights.add(x + fx * 2.21 - fy * b, 0.85, y + fy * 2.21 + fx * b, 0.06, 0.18, 0.36, 0, ang, 0);
+      this.carTail.add(x - fx * 2.21 - fy * b, 0.9, y - fy * 2.21 + fx * b, 0.06, 0.16, 0.36, 0, ang, 0);
+    }
+  }
+
+  // Landing page: a calm, busy city - traffic on every street, people
+  // walking along the sidewalks, joggers and small groups chatting in the
+  // park. Decoration only; nothing here comes from the simulation.
+  _attractCity(t, cc, glass, PANTS) {
+    const c = this.layout.city, [X0, X1, Y0, Y1] = c.bounds, SW = c.sidewalk;
+    const CARS = [0x3c5aa0, 0xaa2828, 0xdcdce1, 0x28282e, 0x787d84, 0xc8a028, 0x287a5a, 0x6e468c, 0xe67828];
+    const SHIRTS = [0x4650a0, 0x963c3c, 0x3c785a, 0xc8b45a, 0x5a5a64, 0xa06ea0, 0xe6e6e6, 0x323240, 0xb4784a];
+    let id = 0;
+    const lane = (from, to, fixed, horizontal, dir, n, speed, off) => {
+      const span = to - from;
+      for (let k = 0; k < n; k++) {
+        const u = ((t * speed + off + k * span / n + hash(k, off | 0) * 6) % span + span) % span;
+        const p = dir > 0 ? from + u : to - u;
+        const col = cc.set(CARS[(k + (off | 0)) % CARS.length]);
+        if (horizontal) this._car(p, fixed, dir, 0, col, glass);
+        else this._car(fixed, p, 0, dir, col, glass);
+      }
+    };
+    for (const [a, b] of [c.main_street, c.north_street]) {
+      lane(X0, X1, a + (b - a) * 0.27, true, 1, 9, 9.5, a);
+      lane(X0, X1, a + (b - a) * 0.73, true, -1, 9, 8.5, b + 3);
+    }
+    for (const [a, b] of [c.west_avenue, c.east_avenue]) {
+      lane(Y0, Y1, a + (b - a) * 0.73, false, 1, 6, 8, a + 5);
+      lane(Y0, Y1, a + (b - a) * 0.27, false, -1, 6, 9, b + 1);
+    }
+    const walker = (x, z, h, phase, k, pose) => {
+      this._fig({ x, y: 0, z, h, v: 1, ph: phase }, { pose, moving: pose === 'walk',
+        shirt: SHIRTS[k % SHIRTS.length], pants: PANTS[k % PANTS.length] });
+    };
+    // Sidewalks along the two streets.
+    for (const [a, b] of [c.main_street, c.north_street]) {
+      for (const [z, dir] of [[a - SW * 0.35, 1], [a - SW * 0.7, -1], [b + SW * 0.35, -1], [b + SW * 0.7, 1]]) {
+        const span = 200, from = -80;
+        for (let k = 0; k < 5; k++) {
+          const sp = 2.1 + hash(k, z | 0) * 0.9;
+          const u = ((t * sp + k * span / 5 + hash(z | 0, k) * 9) % span + span) % span;
+          const x = dir > 0 ? from + u : from + span - u;
+          walker(x, z, dir > 0 ? Math.PI / 2 : -Math.PI / 2, t * sp * 2.4 + k, id++, 'walk');
+        }
+      }
+    }
+    // Joggers on the park paths and small groups chatting.
+    const [px0, px1, py0, py1] = c.park, pmx = (px0 + px1) / 2, pmy = (py0 + py1) / 2;
+    for (let k = 0; k < 4; k++) {
+      const span = px1 - px0, u = (t * 3.6 + k * span / 4) % span;
+      walker(px0 + u, pmy + (k % 2 ? 0.35 : -0.35), Math.PI / 2, t * 3.6 * 2.4 + k, id++, 'walk');
+    }
+    for (const [gx, gz] of [[pmx - 16, pmy + 4], [pmx + 14, pmy - 5], [pmx + 26, pmy + 5]]) {
+      for (let k = 0; k < 3; k++) {
+        const a = k * 2.1 + gx;
+        walker(gx + Math.cos(a) * 0.9, gz + Math.sin(a) * 0.9, Math.atan2(-Math.cos(a), -Math.sin(a)), 0, id++, 'idle');
+      }
+    }
+  }
+
+  // Landing page mode ("editorial"): the office stands alone in a dark
+  // street that fades into black, with a giant serif wordmark behind it; the
+  // camera sways slowly. Traffic and pedestrians keep moving. Decoration only.
+  setAttract(on) {
+    this.attract = on;
+    this.tour = false;
+    if (this.cityGroup) this.cityGroup.visible = on ? true : this.showCity !== false;
+    if (this.landBeyond) this.landBeyond.visible = true;
+    this.sky.visible = !on;
+    if (this.clouds) this.clouds.visible = !on;
+    if (this.stars) this.stars.visible = !on && this.night;
+    if (!this._wordmark) this._buildWordmark();
+    if (!this.previewLight) { this.previewLight = new THREE.PointLight(0xff6a2a, 0, 26, 1.6); this.scene.add(this.previewLight); }
+    this._wordmark.visible = on;
+    this.scene.background = on ? new THREE.Color(0x0b0b0c) : null;
+    if (this._fogRange === undefined) this._fogRange = [this.scene.fog.near, this.scene.fog.far];
+    this.scene.fog.near = on ? 90 : this._fogRange[0];
+    this.scene.fog.far = on ? 260 : this._fogRange[1];
+    if (on) {
+      this.flyTo = null; this.follow = null; this._editorialCamera(0);
+      this.renderer.toneMappingExposure = 0.85;           // a little moodier than the normal view
+    }
+  }
+
+  // Fog colour must follow the dark backdrop (setSky changes it).
+  _editorialFog() { if (this.attract) this.scene.fog.color.set(0x0b0b0c); }
+
+  _buildWordmark() {
+    const word = 'EVACUATION', W = 4096, H = 900;
+    const font = '900 700px "Arial Black", "Segoe UI Black", "Helvetica Neue", Arial, sans-serif';
+    const fit = (g) => { g.font = font; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; };
+    // Solid letters, drawn behind the office (after the ground and the city).
+    const solid = canvasTexture(W, H, (g, w, h) => {
+      g.clearRect(0, 0, w, h); fit(g);
+      g.fillStyle = '#f2ede4';
+      g.fillText(word, w / 2, h * 0.84, w * 0.97);
+    }, { repeat: false });
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: solid, alphaTest: 0.4,
+      fog: false, toneMapped: false, depthWrite: false, depthTest: false }));
+    m.renderOrder = -1;
+    // Thin outline of the same letters drawn over everything, so the word
+    // stays readable where the building covers it.
+    const line = canvasTexture(W, H, (g, w, h) => {
+      g.clearRect(0, 0, w, h); fit(g);
+      g.strokeStyle = 'rgba(242,237,228,0.9)'; g.lineWidth = 6; g.lineJoin = 'round';
+      g.strokeText(word, w / 2, h * 0.84, w * 0.97);
+    }, { repeat: false });
+    const o = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: line, transparent: true,
+      opacity: 0.55, fog: false, toneMapped: false, depthWrite: false, depthTest: false }));
+    o.renderOrder = 20;
+    m.add(o);
+    // Ground and city blocks are drawn first, then the word, then the office,
+    // people, trees and cars.
+    if (this.groundGroup) this.groundGroup.traverse(n => { if (n.isMesh) n.renderOrder = -2; });
+    if (this.cityGroup) this.cityGroup.traverse(n => { if (n.isMesh) n.renderOrder = -2; });
+    m.visible = false;
+    this.scene.add(m);
+    this._wordmark = m;
+  }
+
+  // Slow sway in front of the office; the wordmark stays behind it.
+  _editorialCamera(dt) {
+    const L = this.layout, T = new THREE.Vector3(L.width / 2, 9, L.height / 2);
+    this._edT = (this._edT || 0) + dt;
+    // From above the main street, looking up the block at the office.
+    const ang = 1.12 + 0.07 * Math.sin(this._edT * 0.11), R = 86;
+    let shake = 0;
+    if (this.preview === 'quake') shake = 0.5;
+    this.camera.position.set(T.x + Math.sin(ang) * R + shake * Math.sin(this.time * 31),
+      34 + shake * 0.5 * Math.sin(this.time * 27), T.z + Math.cos(ang) * R);
+    this.controls.target.copy(T);
+    this.camera.lookAt(T);
+    // Wordmark: a camera-facing plane 34 units behind the building.
+    const dir = new THREE.Vector3().subVectors(T, this.camera.position).normalize();
+    const dist = this.camera.position.distanceTo(T) + 34;
+    const visH = 2 * dist * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const w = visH * this.camera.aspect * 1.02;
+    const wm = this._wordmark;
+    wm.position.copy(this.camera.position).addScaledVector(dir, dist);
+    wm.position.y += visH * 0.02;
+    wm.quaternion.copy(this.camera.quaternion);
+    wm.scale.set(w, w * 900 / 4096, 1);
+  }
+
+  _buildDiorama() {
+    const c = this.layout.city, [X0, X1, Y0, Y1] = c.bounds;
+    const g = new THREE.Group();
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    const w = X1 - X0, d = Y1 - Y0, mx = (X0 + X1) / 2, mz = (Y0 + Y1) / 2;
+    const layers = [[0.0, 1.2, 0x5f8f4e], [1.2, 6, 0x7a5a3c], [6, 11, 0x5e4630], [11, 16, 0x3f3a36]];
+    for (const [top, bot, col] of layers) {
+      const m = new THREE.Mesh(box, new THREE.MeshStandardMaterial({ color: col, roughness: 1 }));
+      const inset = bot > 6 ? (bot - 6) * 0.35 : 0;
+      m.scale.set(w - inset * 2, bot - top, d - inset * 2);
+      m.position.set(mx, -0.06 - (top + bot) / 2, mz);
+      g.add(m);
+    }
+    // A few stones in the soil, for texture.
+    const stones = new Instances(new THREE.IcosahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ color: 0x8a8278, roughness: 1, flatShading: true }), 120, { shadow: false });
+    for (let i = 0; i < 120; i++) {
+      const side = i % 4, u = hash(i, 3), y = -2 - hash(i, 7) * 9, r = 0.5 + hash(7, i) * 1.4;
+      const x = side < 2 ? X0 + u * w : (side === 2 ? X0 - 0.1 : X1 + 0.1);
+      const z = side < 2 ? (side === 0 ? Y0 - 0.1 : Y1 + 0.1) : Y0 + u * d;
+      stones.add(x, y, z, r, r * 0.7, r, hash(i, 1) * 3, hash(i, 2) * 3, 0);
+    }
+    stones.end();
+    g.add(stones.mesh);
+    g.visible = false;
+    this.scene.add(g);
+    this.diorama = g;
+    this._dioramaBg = canvasTexture(16, 512, (cg, cw, ch) => {
+      const gr = cg.createLinearGradient(0, 0, 0, ch);
+      gr.addColorStop(0, '#0b1018'); gr.addColorStop(0.55, '#151d2a'); gr.addColorStop(1, '#202a38');
+      cg.fillStyle = gr; cg.fillRect(0, 0, cw, ch);
+    }, { repeat: false });
+    this._dioramaBg.colorSpace = THREE.SRGBColorSpace;
+    // Light that flickers in the 3rd-floor pantry when the fire marker is hovered.
+    this.previewLight = new THREE.PointLight(0xff6a2a, 0, 26, 1.6);
+    this.scene.add(this.previewLight);
+  }
+
+  // Backdrop colour follows the time-lapse sky.
+  setDioramaBackdrop(top, mid, bottom) {
+    if (!this._dioramaBg) return;
+    const cv = this._dioramaBg.image, cg = cv.getContext('2d');
+    const gr = cg.createLinearGradient(0, 0, 0, cv.height);
+    gr.addColorStop(0, top); gr.addColorStop(0.55, mid); gr.addColorStop(1, bottom);
+    cg.fillStyle = gr; cg.fillRect(0, 0, cv.width, cv.height);
+    this._dioramaBg.needsUpdate = true;
+  }
+
+  // Hover previews on the landing page: 'fire' lights up the pantry,
+  // 'quake' shakes the diorama. null = off.
+  setPreview(kind, pos) {
+    const was = !!this.preview;
+    this.preview = kind;
+    if (pos && this.previewLight) this.previewLight.position.set(pos[0], pos[1], pos[2]);
+  }
+
+  // World point -> screen pixels (for markers drawn in HTML). null if behind.
+  project(x, y, z) {
+    const v = this._v.set(x, y, z).project(this.camera);
+    if (v.z > 1) return null;
+    return [(v.x + 1) / 2 * this.width, (1 - v.y) / 2 * this.height];
   }
 
   _ladder(L, dt, t) {

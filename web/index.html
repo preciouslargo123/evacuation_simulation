@@ -10,7 +10,13 @@
     { "imports": { "three": "./vendor/three.bundle.min.js" } }
   </script>
 </head>
-<body>
+<body class="intro">
+  <script>
+    // Decide before the first paint whether the intro is shown, so the page
+    // never flashes the controls (or the intro) while it is still loading.
+    try { if (localStorage.getItem('intro:skip') === '1') {
+      document.body.classList.remove('intro'); document.documentElement.classList.add('skip-intro'); } } catch (e) {}
+  </script>
   <header id="topbar">
     <div class="brand">
       <div class="logo">&#128293;</div>
@@ -44,7 +50,14 @@
       <canvas id="scene"></canvas>
       <div id="labels"></div>
 
-      <div class="overlay top-left">
+      <div class="overlay top-left" id="viewTools">
+        <div class="btn-group" id="screenButtons">
+          <button id="btnTools" class="on" title="Show / hide the view controls (H)">&#9776; Controls</button>
+          <button id="btnPanel" class="on" title="Show / hide the settings panel (P)">&#9776; Panel</button>
+          <button id="btnFull" title="Full screen: only the 3D simulation (Shift+F, Esc to exit)">&#x26F6; Full screen</button>
+          <button id="btnWelcome" title="Welcome and help (?)">?</button>
+        </div>
+        <div class="tool-body">
         <div class="btn-group" id="floorButtons">
           <button data-floor="all" class="on">All floors</button>
           <button data-floor="0">Floor 1</button>
@@ -54,11 +67,12 @@
         <div class="btn-group">
           <button id="btnResetView" title="Reset camera (V)">Reset view</button>
           <button id="btnWalls" title="Full-height walls (W)">Walls: low</button>
+          <button id="btnRoof" title="Show the roof (hides the top floor) (O)">Roof</button>
           <button id="btnLabels" class="on" title="Labels (L)">Labels</button>
           <button id="btnCity" class="on" title="City (G)">City</button>
           <button id="btnShadows" class="on" title="Shadows">Shadows</button>
-          <button id="btnEffects" class="on" title="Glow around flames and lights. Turn off if the view is slow.">Effects</button>
-          <button id="btnNight" title="Day / night (N)">Night</button>
+          <button id="btnEffects" class="on" title="Soft shadows in corners, glowing flames, lights and signs. Turn off if the view is slow.">Effects</button>
+          <button id="btnNight" title="Sky: day, sunset or night (N)">Sky: Day</button>
           <button id="btnSound" title="Sound on/off (M)">&#128263; Sound</button>
           <select id="heatSelect" title="Heatmap over the floors">
             <option value="">Heatmap: off</option>
@@ -72,9 +86,25 @@
           <span id="heatLow">low</span><i></i><span id="heatHigh">high</span>
           <em class="heat-note">smoke clouds hidden (flames still shown)</em>
         </div>
+        <div class="btn-group" id="cameraButtons">
+          <select id="viewSelect" title="Camera views">
+            <option value="">Camera view&hellip;</option>
+            <option value="overview">Overview</option>
+            <option value="hazard">Fire / damage area</option>
+            <option value="assembly">Assembly point</option>
+            <option value="street">Street level</option>
+            <option value="top">Top-down plan</option>
+          </select>
+          <button id="btnTour" title="Slow automatic orbit around the building (T)">&#8635; Tour</button>
+          <select id="qualitySelect" title="Graphics quality">
+            <option value="high">Quality: high</option>
+            <option value="medium">Quality: medium</option>
+          </select>
+        </div>
         <label class="spacing">Floor spacing
           <input id="spacing" type="range" min="7" max="18" step="0.5" value="10">
         </label>
+        </div>
       </div>
 
       <div class="overlay top-right hint" id="camHint">
@@ -139,12 +169,21 @@
       </div>
 
       <div id="replayBar" class="overlay replay-bar">
+        <button id="rbRun" class="rb-run" title="Start / pause / resume (Space)">&#9654;</button>
+        <button id="rbStep" class="rb-small" title="Advance 1 s (S)">+1 s</button>
         <button id="btnLive" class="live on" title="Back to the live run">LIVE</button>
         <input id="timeline" type="range" min="0" max="0" step="1" value="0"
                title="Replay: drag to go back to any moment of this run">
         <span id="replayTime">0:00</span>
+        <span class="rb-speed">
+          <button id="rbSlower" class="rb-small" title="Slower (-)">&minus;</button>
+          <b id="rbSpeedLabel">x1</b>
+          <button id="rbFaster" class="rb-small" title="Faster (+)">+</button>
+        </span>
       </div>
 
+
+      <div id="fsHint" class="overlay">Full screen &middot; press <b>Esc</b> to exit &middot; Space: start / pause</div>
       <div id="toast" class="overlay bottom-center"></div>
       <div id="loading" class="overlay center">Loading the 3D scene&hellip;</div>
     </section>
@@ -158,6 +197,8 @@
       </nav>
 
       <div class="tab-body" id="tab-scenario">
+        <div class="sect-tools"><button data-all="open">Expand all</button><button data-all="close">Collapse all</button></div>
+        <details class="sect" data-key="scenario" open><summary>Disaster &amp; scenario</summary><div class="sect-body">
         <label class="field">Disaster
           <select id="disasterSelect"></select>
         </label>
@@ -165,8 +206,10 @@
           <select id="presetSelect"></select>
         </label>
         <p id="presetDesc" class="muted desc"></p>
+        </div></details>
 
         <div id="quakeBox" class="hidden">
+        <details class="sect" data-key="quake" open><summary>Earthquake</summary><div class="sect-body">
           <div class="field">Earthquake intensity <span class="muted">(PHIVOLCS PEIS)</span>
             <div class="btn-row" id="peisButtons"></div>
           </div>
@@ -182,9 +225,11 @@
             next to them, otherwise against a wall); they evacuate by the stairs when it stops. Upper floors
             shake harder. Ceiling tiles, light fixtures and shelves fall; doors can jam; the power may fail.
             "HAZUS chance" uses the published ignition rate (usually no fire for one small building).</p>
+        </div></details>
         </div>
 
         <div id="fireBox">
+        <details class="sect" data-key="fire" open><summary>Fire</summary><div class="sect-body">
         <div class="field">Fire severity
           <div class="btn-row" id="severityButtons"></div>
         </div>
@@ -195,16 +240,25 @@
             <button id="btnPlaceFire" class="accent">Click to place</button>
           </div>
         </div>
+        </div></details>
         </div>
 
+        <details class="sect" data-key="hazard" open><summary>Hazard and alarm settings</summary><div class="sect-body">
         <div id="scenarioSliders"></div>
+        <div id="drillNote" class="note hidden">Drill scenario: there is no fire. Choose a fire
+          preset or a fire origin to enable fire settings.</div>
+        <p class="muted small">Fire strength scales both spread and smoke. Strong or fast fires
+          can climb to the floors above (flames through windows); a low fire stays on its floor.
+          People who see smoke or flames react before the alarm.</p>
+        </div></details>
 
-        <div class="field">Building safety systems
-          <div class="btn-grid" id="safetyButtons"></div>
-        </div>
+        <details class="sect" data-key="safety" open><summary>Building safety systems</summary><div class="sect-body">
+        <div class="btn-grid" id="safetyButtons"></div>
         <div id="buildingSliders"></div>
         <p class="muted small">Each warden sweeps the rooms nearest to them. Wedged-open stair doors let
           smoke into the stairs (people do this in real offices to save opening them).</p>
+        </div></details>
+        <details class="sect" data-key="routes" open><summary>Time of day and routes</summary><div class="sect-body">
         <label class="an-field">Time of day
           <select id="timeOfDay">
             <option value="0">Working hours</option>
@@ -216,16 +270,12 @@
         <div class="field">Unavailable routes <span class="muted">(click to block / unblock)</span>
           <div class="btn-grid" id="blockButtons"></div>
         </div>
-
-        <div id="drillNote" class="note hidden">Drill scenario: there is no fire. Choose a fire
-          preset or a fire origin to enable fire settings.</div>
-        <p class="muted small">Fire strength scales both spread and smoke. Strong or fast fires
-          can climb to the floors above (flames through windows); a low fire stays on its floor.
-          People who see smoke or flames react before the alarm.</p>
+        </div></details>
       </div>
 
       <div class="tab-body hidden" id="tab-people">
-        <h3>Occupants</h3>
+        <div class="sect-tools"><button data-all="open">Expand all</button><button data-all="close">Collapse all</button></div>
+        <details class="sect" data-key="occupants" open><summary>Occupants</summary><div class="sect-body">
         <div id="peopleSliders"></div>
         <p class="muted small">Groups: families, friends or colleagues gather before leaving and
           keep together (they wait up to 30 s for each other). Wheelchair users above the ground floor
@@ -233,7 +283,8 @@
         <p class="muted small">Late reactors: each run, 0 up to this many people start where the fire
           could cut them off and notice it late (closed meeting room, restroom, headphones). They may
           get out, shelter and be rescued, or not survive. 0 = off.</p>
-        <h3 id="brigadeTitle">Fire brigade</h3>
+</div></details>
+        <details class="sect" data-key="brigade" open><summary id="brigadeTitle">Fire brigade</summary><div class="sect-body">
         <div id="brigadeSliders"></div>
 
         <div class="btn-grid" id="ladderButtons"></div>
@@ -241,9 +292,11 @@
           firefighting lift with their key when it is safe and quicker than the stairs (never to a
           floor on fire). Leave deceased in place: bodies stay where they were found for the fire
           investigators instead of being moved to the screened area outside.</p>
-        <h3>Ambulances</h3>
+</div></details>
+        <details class="sect" data-key="ems" open><summary>Ambulances</summary><div class="sect-body">
         <div id="emsSliders"></div>
-        <h3>Randomness</h3>
+</div></details>
+        <details class="sect" data-key="random" open><summary>Randomness</summary><div class="sect-body">
         <div class="row">
           <button id="btnSeed" class="toggle">New seed every run</button>
           <input id="seedValue" type="number" value="1000" min="0" step="1" title="Seed of this run">
@@ -251,6 +304,7 @@
         <p class="muted small">By default every run (Start after Reset) uses a new random seed, so
           who reacts late, who gets cut off and who survives differ each time. The box shows this
           run's seed: switch to <b>Same seed every run</b> to repeat it exactly (for your report).</p>
+        </div></details>
       </div>
 
       <div class="tab-body hidden" id="tab-results">
@@ -321,6 +375,76 @@
       </footer>
     </aside>
   </main>
+
+  <!-- Landing page: editorial layout - the office alone at dusk, a giant wordmark behind it -->
+  <div id="landing" class="landing" aria-labelledby="lTitle">
+    <div class="l-boot" id="lBoot"><div class="l-spin"></div><span>Loading the model&hellip;</span></div>
+
+    <nav class="l-nav">
+      <div class="l-brand"><span class="l-mark"></span>CS 3110</div>
+      <div class="l-menu">
+        <button data-sheet="about">About</button>
+        <button data-sheet="how">Controls</button>
+        <button data-sheet="credits">Credits</button>
+      </div>
+      <button class="l-enter" data-start="" data-kind="free">Enter simulation</button>
+    </nav>
+
+    <section class="l-top">
+      <div class="l-col l-lead">
+        <p>An agent-based model of a three-story office building, in which every occupant perceives the hazard,
+          decides when to leave and chooses an escape route on their own.</p>
+        <button class="l-more" data-sheet="about">Learn more</button>
+      </div>
+      <div class="l-col l-stats">
+        <div><small>Agents per run</small><b>45</b></div>
+        <div><small>Preset scenarios</small><b>32</b></div>
+      </div>
+      <div class="l-col l-proj">
+        <small>[Project]</small>
+        <h1 id="lTitle">Simulating Occupant Behavior and Emergency Response in Building Fires and Earthquakes</h1>
+      </div>
+    </section>
+
+    <section class="l-bottom">
+      <div class="l-count"><span id="lIdx">[01]</span> &mdash; [03]</div>
+      <div class="l-choices">
+        <button class="l-choice" data-kind="fire" data-start="Fire - Pantry (3rd floor)"><span>[</span>Building fire<span>]</span></button>
+        <button class="l-choice" data-kind="quake" data-start="Earthquake - PEIS VIII (Very destructive)"><span>[</span>Earthquake<span>]</span></button>
+        <button class="l-choice" data-kind="free" data-start=""><span>[</span>Free mode<span>]</span></button>
+      </div>
+      <div class="l-sig">[Modeling &amp; Simulation]</div>
+    </section>
+    <div class="l-hint" id="lHint">Hover a scenario to preview it &middot; click to run &middot; <kbd>Enter</kbd> free mode</div>
+    <label class="l-skip"><input type="checkbox" id="lSkip"> Skip intro next time</label>
+
+    <div class="l-sheet hidden" id="lSheet">
+      <button class="l-sheet-x" id="lSheetX">&times;</button>
+      <div data-sheet-body="about"><h3>About</h3>
+        <p>This project models the emergency evacuation of a three-story office building during a fire or an
+          earthquake. Each person is an autonomous agent with their own walking speed, reaction time and route.
+          The fire, smoke, shaking and damage follow published fire-safety and earthquake-engineering
+          relations.</p></div>
+      <div data-sheet-body="how"><h3>Controls</h3>
+        <p><kbd>Space</kbd> start / pause &middot; <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> one floor &middot;
+          <kbd>0</kbd> all floors<br>Drag to rotate, scroll to zoom, click a person to follow them.<br>
+          <kbd>Shift</kbd>+<kbd>F</kbd> full screen &middot; <kbd>T</kbd> tour &middot; <kbd>N</kbd> sky &middot;
+          <kbd>?</kbd> back to this page</p></div>
+      <div data-sheet-body="credits"><h3>Credits</h3>
+        <p>Developed by <b>[Your group members]</b> for CS 3110 &ndash; Modeling and Simulation.<br>
+          Built with Python, NumPy and three.js (MIT License).</p></div>
+    </div>
+  </div>
+
+  <!-- Transition from the landing page into the simulation -->
+  <div id="lTrans" class="l-trans hidden" aria-hidden="true">
+    <div class="l-trans-card">
+      <small id="lTransKicker">Loading scenario</small>
+      <b id="lTransName">Building fire</b>
+      <span id="lTransSub">Ignition in the 3rd-floor pantry</span>
+      <i class="l-trans-bar"><i></i></i>
+    </div>
+  </div>
 
   <script type="module" src="app.js"></script>
 </body>

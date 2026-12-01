@@ -343,6 +343,9 @@ def layout_payload(sim):
         "stair_cores": [{"name": core["name"], "west_x": core["west_x"],
                          "east_x": core["east_x"]} for core in env.stair_cores],
         "rooms": rooms, "site": site, "city": city,
+        # Room boxes (inner cells) - used only for decoration in the 3D view.
+        "room_boxes": [[f, x0, y0, x1, y1, name] for (f, name), (x0, y0, x1, y1) in env.rooms.items()
+                       if "stair" not in name.lower()],
         "elevators": [{"floor": e["floor"], "doors": [list(d) for d in e["doors"]]}
                       for e in getattr(env, "elevators", [])],
     }
@@ -1279,13 +1282,20 @@ def make_server(preferred):
 
 
 def main():
-    global CTL
+    global CTL, HOST
     CTL = Controller()
-    server, port = make_server(PORT)
+    cloud = bool(os.environ.get("PORT"))      # set by hosting services such as Render
+    if cloud:
+        # Online: listen on all network interfaces, on the port the host gives us.
+        HOST = "0.0.0.0"
+        server, port = Server((HOST, int(os.environ["PORT"])), Handler), int(os.environ["PORT"])
+    else:
+        server, port = make_server(PORT)
     url = f"http://{HOST}:{port}"
     print(f"Simulation running at {url}")
-    print("Your browser should open automatically. Press Ctrl+C here to stop.")
-    if "--no-browser" not in sys.argv:
+    if not cloud:
+        print("Your browser should open automatically. Press Ctrl+C here to stop.")
+    if "--no-browser" not in sys.argv and not cloud:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()

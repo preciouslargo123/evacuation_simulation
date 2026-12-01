@@ -277,6 +277,7 @@ function buildPanel() {
     $('btnWalls').textContent = view.fullWalls ? 'Walls: full' : 'Walls: low';
     $('btnWalls').classList.toggle('on', view.fullWalls);
   };
+  $('btnRoof').onclick = () => { view.setRoof(!view.showRoof); $('btnRoof').classList.toggle('on', !!view.showRoof); };
   $('btnLabels').onclick = () => { view.showLabels = !view.showLabels; $('btnLabels').classList.toggle('on', view.showLabels); };
   $('btnCity').onclick = () => { view.setCity(!view.showCity); $('btnCity').classList.toggle('on', view.showCity); };
   $('heatSelect').onchange = () => {
@@ -292,10 +293,56 @@ function buildPanel() {
     view.setShadows(on); $('btnShadows').classList.toggle('on', on);
   };
   $('spacing').oninput = () => view.setSpacing(Number($('spacing').value));
+
+  // Collapsible controls, hideable panel, full screen.
+  $('btnTools').onclick = () => {
+    const hide = !$('viewTools').classList.contains('collapsed');
+    $('viewTools').classList.toggle('collapsed', hide);
+    $('btnTools').classList.toggle('on', !hide);
+    document.querySelector('.legend').classList.toggle('hidden', hide);
+    $('camHint').classList.toggle('hidden', hide);
+  };
+  $('btnPanel').onclick = () => setPanel(document.body.classList.contains('panel-hidden'));
+  $('btnFull').onclick = () => toggleFullscreen();
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement) setCinema(false);   // Esc pressed in the browser
+  });
+  // Playback bar on the 3D view: play / pause / resume, +1 s and speed.
+  $('rbRun').onclick = () => $('btnRun').click();
+  $('rbStep').onclick = () => $('btnStep').click();
+  $('rbSlower').onclick = () => $('btnSlower').click();
+  $('rbFaster').onclick = () => $('btnFaster').click();
+
+  // Collapsible settings sections (open / closed is remembered).
+  document.querySelectorAll('details.sect').forEach(d => {
+    try {
+      const v = localStorage.getItem('sect:' + d.dataset.key);
+      if (v !== null) d.open = v === '1';
+    } catch (e) { /* storage unavailable */ }
+    d.addEventListener('toggle', () => {
+      try { localStorage.setItem('sect:' + d.dataset.key, d.open ? '1' : '0'); } catch (e) { /* ignore */ }
+    });
+  });
+  document.querySelectorAll('.sect-tools button').forEach(b => {
+    b.onclick = () => b.closest('.tab-body').querySelectorAll('details.sect')
+      .forEach(d => { d.open = b.dataset.all === 'open'; });
+  });
+
+  // Camera views, tour and graphics quality.
+  $('viewSelect').onchange = () => {
+    const v = $('viewSelect').value;
+    if (v) { setFollow(null); setTour(false); view.viewPreset(v); }
+    $('viewSelect').value = '';
+  };
+  $('btnTour').onclick = () => setTour(!view.tour);
+  $('qualitySelect').onchange = () => view.setQuality($('qualitySelect').value);
+  view.onQuality = (q, fps) => {
+    $('qualitySelect').value = q;
+    toast(`Graphics set to medium quality to keep the view smooth (${Math.round(fps)} frames/s).`);
+  };
   $('btnNight').onclick = () => {
-    view.setNight(!view.night);
-    $('btnNight').classList.toggle('on', view.night);
-    $('btnNight').textContent = view.night ? 'Day' : 'Night';
+    const order = ['day', 'sunset', 'night'];
+    setSky(order[(order.indexOf(view.skyMode || 'day') + 1) % order.length]);
   };
   $('btnSound').onclick = async () => {
     await sound.setEnabled(!sound.enabled);
@@ -465,8 +512,7 @@ function renderState(st) {
     // The night power-failure setting turns the scene to night; an
     // earthquake power cut in the daytime only puts the building lights out.
     if (st.power_out && !view.night && st.scenario !== 'Earthquake') {
-      view.setNight(true);
-      $('btnNight').classList.add('on');
+      setSky('night');
     }
   }
   $('kTime').textContent = fmtTime(st.t);
@@ -483,8 +529,13 @@ function renderState(st) {
   chip.textContent = `${st.running ? 'RUNNING' : st.finished ? 'FINISHED' : 'PAUSED'}  x${st.speed}`;
   $('speedLabel').textContent = 'x' + st.speed;
   const run = $('btnRun');
-  run.innerHTML = st.running ? '&#10074;&#10074; Pause' : '&#9654; Start';
+  run.innerHTML = st.running ? '&#10074;&#10074; Pause' : (st.t > 0 && !st.finished ? '&#9654; Resume' : '&#9654; Start');
   run.classList.toggle('pause', st.running);
+  const rb = $('rbRun');
+  rb.innerHTML = st.running ? '&#10074;&#10074;' : '&#9654;';
+  rb.title = st.running ? 'Pause (Space)' : (st.t > 0 && !st.finished ? 'Resume (Space)' : 'Start (Space)');
+  rb.classList.toggle('pause', st.running);
+  $('rbSpeedLabel').textContent = 'x' + st.speed;
   $('hazardEvent').textContent = (st.event || '').toUpperCase();
   $('brigadeStatus').textContent = st.brigade_status;
   $('originText').textContent = st.origin_text || '';
@@ -637,12 +688,181 @@ async function poll() {
   setTimeout(poll, 50);
 }
 
+// Full screen: only the 3D simulation is shown (no bars, panel or buttons).
+function setCinema(on) {
+  document.body.classList.toggle('fullscreen', on);
+  if (on) {
+    const h = $('fsHint');
+    h.classList.remove('fade');
+    clearTimeout(setCinema.timer);
+    setCinema.timer = setTimeout(() => h.classList.add('fade'), 2500);
+  }
+}
+
+function setPanel(show) {
+  document.body.classList.toggle('panel-hidden', !show);
+  $('btnPanel').classList.toggle('on', show);
+}
+
+function toggleFullscreen() {
+  if (document.body.classList.contains('fullscreen')) {
+    setCinema(false);
+    if (document.fullscreenElement) document.exitFullscreen();
+    return;
+  }
+  setCinema(true);
+  // Also make the browser window full screen (if the browser allows it).
+  if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
+}
+
+// Landing page (editorial): the office alone at dusk in a dark street, a
+// giant wordmark behind it, traffic and people moving. Hovering a scenario
+// previews it (the pantry glows / the camera shakes); clicking runs it.
+let landingStep = 0;          // 0 = closed, 1 = open
+
+function showLanding(on) {
+  const el = $('landing');
+  if (on) {
+    landingStep = 1;
+    el.classList.remove('gone', 'leaving');
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('ready')));
+    document.body.classList.add('intro');
+    view.setSky('sunset');
+    view.setAttract(true);
+  } else {
+    landingStep = 0;
+    el.classList.add('leaving');
+    document.body.classList.remove('intro');
+    view.setPreview(null);
+    view.setAttract(false);
+    setSky('day');
+    view.viewPreset('overview');
+    setTimeout(() => el.classList.add('gone'), 700);
+  }
+}
+
+// Animated hand-over from the landing page to the simulation:
+// 1) the landing page slides away, 2) a title card names the scenario while
+// the scenario loads, 3) the city returns to daylight and the camera swoops
+// in from high above while the simulation's panels slide into place.
+let entering = false;
+const SCENARIO_CARD = {
+  fire: ['Building fire', 'Ignition in the 3rd-floor pantry', '#ff7a59'],
+  quake: ['Earthquake', 'PEIS VIII ground shaking', '#f0b43c'],
+  free: ['Free mode', 'All scenarios and parameters', '#5aa2f0'],
+};
+
+async function enterSimulation(btn) {
+  if (entering) return;
+  entering = true;
+  const kind = btn.dataset.kind || 'free', [name, sub, colour] = SCENARIO_CARD[kind];
+  btn.classList.add('picked');
+  view.setPreview(null);
+  const land = $('landing'), tr = $('lTrans');
+  land.classList.add('l-exit');
+  $('lTransName').textContent = name; $('lTransSub').textContent = sub;
+  tr.style.setProperty('--trans-c', colour);
+  tr.classList.remove('hidden');
+  const load = btn.dataset.start ? post('/api/preset', { name: btn.dataset.start }) : Promise.resolve();
+  await wait(420);
+  tr.classList.add('show');                        // fade to the title card
+  await Promise.all([load, wait(1350)]);
+  // Behind the card: back to the normal city, camera high above it.
+  landingStep = 0;
+  land.classList.add('gone'); land.classList.remove('l-exit', 'leaving');
+  btn.classList.remove('picked');
+  view.setAttract(false);
+  setSky('day');
+  const L = view.layout;
+  view.camera.position.set(L.width / 2 + 120, 150, L.height / 2 + 170);
+  view.controls.target.set(L.width / 2, 0, L.height / 2);
+  view.viewPreset('overview');
+  if (view.flyTo) view.flyTo.speed = 1.5;          // a slow, smooth swoop
+  document.body.classList.remove('intro');
+  document.body.classList.add('app-enter');
+  tr.classList.remove('show');                     // reveal: camera swoops in, panels slide in
+  await wait(1400);
+  tr.classList.add('hidden');
+  document.body.classList.remove('app-enter');
+  entering = false;
+}
+
+function wait(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+function landingFrame() { /* camera and wordmark are animated in the 3D view */ }
+
+function initLanding() {
+  let skip = false;
+  try { skip = localStorage.getItem('intro:skip') === '1'; } catch (e) { /* storage unavailable */ }
+  $('lSkip').checked = skip;
+  $('lSkip').onchange = () => {
+    try { localStorage.setItem('intro:skip', $('lSkip').checked ? '1' : '0'); } catch (e) { /* ignore */ }
+  };
+  const glow = () => {
+    const L = view.layout, top = L.floors - 1;
+    const r = (L.room_boxes || []).find(b => b[0] === top && /pantry/i.test(b[5])) || [top, 2, 2, 6, 6];
+    return [(r[1] + r[3]) / 2, top * view.spacing + 2.2, (r[2] + r[4]) / 2];
+  };
+  document.querySelectorAll('.l-choice, .l-enter').forEach((b, i) => {
+    const kind = b.dataset.kind;
+    if (b.classList.contains('l-choice')) {
+      b.onmouseenter = b.onfocus = () => {
+        $('lIdx').textContent = `[0${[...b.parentNode.children].indexOf(b) + 1}]`;
+        view.setPreview(kind === 'free' ? null : kind, glow());
+      };
+      b.onmouseleave = b.onblur = () => view.setPreview(null);
+    }
+    b.onclick = () => enterSimulation(b);
+  });
+  // Info sheets (About / Controls / Credits / Learn more).
+  document.querySelectorAll('[data-sheet]').forEach(b => {
+    b.onclick = () => {
+      const sheet = $('lSheet');
+      const same = !sheet.classList.contains('hidden') && sheet.dataset.open === b.dataset.sheet;
+      sheet.classList.toggle('hidden', same);
+      sheet.dataset.open = b.dataset.sheet;
+      sheet.querySelectorAll('[data-sheet-body]').forEach(d => { d.hidden = d.dataset.sheetBody !== b.dataset.sheet; });
+    };
+  });
+  $('lSheetX').onclick = () => $('lSheet').classList.add('hidden');
+  $('btnWelcome').onclick = () => showLanding(true);
+  if (skip) { $('landing').classList.add('gone'); landingStep = 0; document.body.classList.remove('intro'); }
+  else showLanding(true);
+}
+
+function setSky(mode) {
+  view.setSky(mode);
+  const name = { day: 'Day', sunset: 'Sunset', night: 'Night' }[mode];
+  $('btnNight').textContent = 'Sky: ' + name;
+  $('btnNight').classList.toggle('on', mode !== 'day');
+}
+
+function setTour(on) {
+  view.setTour(on);
+  $('btnTour').classList.toggle('on', on);
+}
+
+let lastFrame = performance.now();
 function frame() {
+  const now = performance.now(), fdt = Math.min(0.1, (now - lastFrame) / 1000);
+  lastFrame = now;
   view.render();
+  if (landingStep) landingFrame(fdt);
   requestAnimationFrame(frame);
 }
 
 function keyboard(e) {
+  if (landingStep) {                 // landing page: only Enter / Esc
+    if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); document.querySelector('.l-enter').click(); }
+    else if (e.key === 'Escape') $('lSheet').classList.add('hidden');
+    return;
+  }
+  if (e.key === '?' && e.target.tagName !== 'INPUT') { showLanding(true); return; }
+  if (e.key === 'Escape' && document.body.classList.contains('fullscreen')) {
+    setCinema(false);
+    if (document.fullscreenElement) document.exitFullscreen();
+    return;
+  }
   if (e.key === 'Escape') {          // works even after using a slider or dropdown
     if (e.target.blur) e.target.blur();
     setPlacing(false);
@@ -661,7 +881,12 @@ function keyboard(e) {
   else if (k === 'g') $('btnCity').click();
   else if (k === 'w') $('btnWalls').click();
   else if (k === 'v') { setFollow(null); view.resetView(); }
+  else if (k === 'f' && e.shiftKey) toggleFullscreen();
   else if (k === 'f') setPlacing(!view.placing);
+  else if (k === 'p') $('btnPanel').click();
+  else if (k === 'o') $('btnRoof').click();
+  else if (k === 'h') $('btnTools').click();
+  else if (k === 't') $('btnTour').click();
   else if (k === 'n') $('btnNight').click();
   else if (k === 'm') $('btnSound').click();
   else if (k === 's') $('btnStep').click();
@@ -694,6 +919,7 @@ async function main() {
     if (res.ok) setPlacing(false);
   });
 
+  initLanding();
   poll();
   frame();
   window.__app = { view, get state() { return state; } };   // for testing
