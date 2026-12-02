@@ -1,30 +1,9 @@
-"""
-Readable export of one simulation run.
-
-The dashboard's CSV button writes three files to results/:
-
-  run_<time>_summary.csv     the run as a report: one item per row, grouped
-                             into sections, with units and a plain-English
-                             explanation of every number
-  run_<time>_timeline.csv    second-by-second counts with clear column names
-                             (for line charts in Excel)
-  raw/run_<time>_raw.csv     the original one-row, code-named file, kept for
-                             combining many runs in a spreadsheet or Python
-
-All files are UTF-8 with a byte-order mark so Excel shows symbols such as
-degrees C correctly.
-"""
-
 import csv
 import os
 import re
 
 from simulation.scenarios import FIRE_ORIGINS
 
-
-# -------------------------------------------------
-# FORMATTING HELPERS
-# -------------------------------------------------
 def clock(seconds):
     """58.3 -> '0:58'  (minutes:seconds)."""
     if seconds is None:
@@ -70,12 +49,7 @@ def origin_label(value):
     entry = FIRE_ORIGINS.get(value)
     return entry["label"] if entry else str(value)
 
-
-# -------------------------------------------------
-# SETTINGS: label, how to show the value, what it means
-# -------------------------------------------------
 SETTINGS = [
-    # (key, label, formatter, meaning)
     ("hazard", "Scenario type", str, "Fire, Earthquake, or Drill (no hazard)"),
     ("eq_peis", "Earthquake intensity (PEIS)", lambda v: PEIS.get(int(v), v),
      "PHIVOLCS Earthquake Intensity Scale at the building"),
@@ -118,10 +92,6 @@ SETTINGS = [
     ("leave_bodies", "Deceased left in place for investigators", yes_no, ""),
 ]
 
-
-# -------------------------------------------------
-# SUMMARY FILE
-# -------------------------------------------------
 def summary_rows(preset, seed, settings, m, event_log):
     """[(section, item, value, meaning)] for the readable summary."""
     rows = []
@@ -136,7 +106,6 @@ def summary_rows(preset, seed, settings, m, event_log):
     dead = m["casualties"]
     still_in = m["remaining"]
 
-    # ---- 1. Bottom line ----------------------------------------------
     S = "1. Bottom line"
     lines = [f"{total} people were in the building."]
     if quake:
@@ -170,14 +139,12 @@ def summary_rows(preset, seed, settings, m, event_log):
     for i, text in enumerate(lines, 1):
         add(S, f"Summary {i}", text)
 
-    # ---- 2. Run details ------------------------------------------------
     S = "2. Run details"
     add(S, "Scenario preset", preset)
     add(S, "Random seed", seed,
         "Use the same seed and settings to reproduce this exact run")
     add(S, "Simulated time when exported", secs(m["time"]))
 
-    # ---- 3. Settings ---------------------------------------------------
     S = "3. Settings used"
     eq_only = {"eq_peis", "eq_duration", "eq_aftershocks", "eq_fire", "eq_dch", "eq_warning"}
     fire_only = {"fire_origin", "alarm_delay", "trapped_max"}
@@ -194,7 +161,6 @@ def summary_rows(preset, seed, settings, m, event_log):
             value = settings[key]
         add(S, label, value, meaning)
 
-    # ---- 4. People -----------------------------------------------------
     S = "4. What happened to the people"
     add(S, "Occupants", total)
     add(S, "Got out on their own", self_out)
@@ -210,7 +176,6 @@ def summary_rows(preset, seed, settings, m, event_log):
     add(S, "Sheltered in a room and called for help", m["sheltered_in_place"])
     add(S, "Share of people safe", f"{m['completion_percent']:.1f}%", "Got out or rescued, out of everyone")
 
-    # ---- 5. Evacuation -------------------------------------------------
     S = "5. Evacuation"
     add(S, "Average time to get out", secs(m["average_evacuation_time"]),
         "Average for people who got out on their own")
@@ -237,7 +202,6 @@ def summary_rows(preset, seed, settings, m, event_log):
     if m.get("power_failure_time") is not None:
         add(S, "Lights went out at", secs(m["power_failure_time"]))
 
-    # ---- 6. Safety margin per floor -------------------------------------
     S = "6. Safety margin per floor (ASET vs RSET)"
     add(S, "How to read this", "",
         "ASET = time until the floor became untenable. RSET = time until everyone "
@@ -258,7 +222,6 @@ def summary_rows(preset, seed, settings, m, event_log):
         add(S, f"{floor}: still on the floor at ASET", row["still_on_floor_at_aset"],
             "People exposed to untenable conditions")
 
-    # ---- 7a. Earthquake -------------------------------------------------
     if quake:
         S = "7. The earthquake"
         add(S, "Intensity", f"PEIS {PEIS.get(m['eq_peis'], m['eq_peis'])}",
@@ -291,7 +254,6 @@ def summary_rows(preset, seed, settings, m, event_log):
         add(S, "Fire after the earthquake", "Yes" if m["fire_after_quake"] else "No",
             f"HAZUS chance for this building: {100 * m['hazus_fire_chance']:.2f}%")
 
-    # ---- 7. Fire -------------------------------------------------------
     if settings.get("hazard") == "Fire" or (quake and m.get("fire_after_quake")):
         S = "8. The fire" if quake else "7. The fire"
         add(S, "Area burning now", f"{m['fire_cells'] * 0.25:.0f} m2",
@@ -306,7 +268,6 @@ def summary_rows(preset, seed, settings, m, event_log):
         add(S, "Sprinkler heads that opened", m["sprinkler_activations"])
         add(S, "Area put out by sprinklers", f"{m['cells_put_out_by_sprinklers'] * 0.25:.0f} m2")
 
-    # ---- 8. Emergency response -----------------------------------------
     S = "9. Emergency response" if quake else "8. Emergency response"
     add(S, "Rescue team arrived at" if quake else "Fire brigade arrived at",
         secs(m["brigade_arrival_time"]))
@@ -325,7 +286,6 @@ def summary_rows(preset, seed, settings, m, event_log):
         add(S, "Bodies left in place for investigators", m["bodies_left_in_place"])
     add(S, "Most onlookers outside", m["peak_bystanders"])
 
-    # ---- 9. Timeline ---------------------------------------------------
     S = "10. Timeline of events" if quake else "9. Timeline of events"
     for line in event_log:
         match = re.match(r"\s*([\d.]+)s\s+(.*)", line)
@@ -335,10 +295,6 @@ def summary_rows(preset, seed, settings, m, event_log):
             add(S, "", line.strip())
     return rows
 
-
-# -------------------------------------------------
-# TIMELINE FILE (second by second)
-# -------------------------------------------------
 TIMELINE_COLUMNS = [
     ("Time (s)", lambda m: f"{m['time']:.0f}"),
     ("Time (min:sec)", lambda m: clock(m["time"])),
@@ -364,10 +320,6 @@ TIMELINE_COLUMNS = [
     ("Patients treated", lambda m: m["patients_treated"]),
 ]
 
-
-# -------------------------------------------------
-# WRITE ALL FILES
-# -------------------------------------------------
 def write_run(folder, stamp, preset, seed, settings, metrics, history, event_log):
     """Write the summary, timeline and raw files. Returns their paths."""
     os.makedirs(os.path.join(folder, "raw"), exist_ok=True)
@@ -381,7 +333,7 @@ def write_run(folder, stamp, preset, seed, settings, metrics, history, event_log
         last = None
         for section, item, value, meaning in summary_rows(preset, seed, settings, metrics, event_log):
             if section != last and last is not None:
-                w.writerow([])                    # blank line between sections
+                w.writerow([])                  
             w.writerow([section if section != last else "", item, value, meaning])
             last = section
 

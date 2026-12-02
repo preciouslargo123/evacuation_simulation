@@ -54,19 +54,19 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
-from simulation.engine import Simulation, ASSEMBLY_POINTS, TRIAGE_POINT  # noqa: E402
-from simulation.scenarios import (  # noqa: E402
+from simulation.engine import Simulation, ASSEMBLY_POINTS, TRIAGE_POINT 
+from simulation.scenarios import (  
     PRESETS, DEFAULT_PRESET, DEFAULT_SETTINGS, SETTING_RANGES, FIRE_ORIGINS,
     SEVERITY_LEVELS, build_settings, DISASTER_MENU, DISASTER_LABELS,
 )
-from simulation.responders import CASUALTY_AREA, HOLDING_RECT, HOLDING_SETUP_TIME  # noqa: E402
-from simulation import city as citymap  # noqa: E402
+from simulation.responders import CASUALTY_AREA, HOLDING_RECT, HOLDING_SETUP_TIME  
+from simulation import city as citymap  
 
 WEB_DIR = os.path.join(ROOT, "web")
 HOST = "127.0.0.1"
 PORT = 8765
-STEP = 0.05                    # simulation sub-step (s), same as the old app
-FRAME_INTERVAL = 1.0           # replay: one saved frame per simulated second
+STEP = 0.05                    
+FRAME_INTERVAL = 1.0           
 MAX_FRAMES = 3600
 SPEEDS = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
 SITE_TREES = [(-10, -4), (-4, -6), (6, -6), (16, -6), (26, -6), (34, -5),
@@ -79,7 +79,7 @@ def hexcol(rgb):
 
 def room_colour(name):
     if name is None:
-        return (178, 183, 190)                     # corridor
+        return (178, 183, 190)                     
     n = name.lower()
     if "stair" in n:
         return (156, 158, 162)
@@ -91,23 +91,19 @@ def room_colour(name):
         return (198, 214, 214)
     if any(k in n for k in ("storage", "archive", "server", "print")):
         return (188, 186, 176)
-    return (208, 211, 196)                         # offices, workspaces
+    return (208, 211, 196)                        
 
 
 def r2(v):
     return round(float(v), 2)
 
 
-# =====================================================================
-# SIMULATION CONTROLLER (runs the model in a background thread)
-# =====================================================================
 class Controller:
     def __init__(self):
         self.lock = threading.RLock()
         self.preset = DEFAULT_PRESET
         self.settings = build_settings(self.preset)
-        # New random seed for every run by default; the seed actually used is
-        # shown, so any run can be repeated exactly by fixing it.
+
         self.fixed_seed = False
         self.seed_value = random.randrange(1, 100000)
         self.speed = 1.0
@@ -118,7 +114,6 @@ class Controller:
         self._last = time.perf_counter()
         threading.Thread(target=self._loop, daemon=True).start()
 
-    # ---- building / settings -----------------------------------------
     def rebuild(self, note=None):
         if not self.fixed_seed:
             self.seed_value = random.randrange(1, 100000)
@@ -131,7 +126,7 @@ class Controller:
         with self.lock:
             self.sim = sim
             self.layout_version += 1
-            self.frames = []                 # replay: (time, compressed state JSON)
+            self.frames = []                 
             self._next_frame = 0.0
         if note:
             self.message = note
@@ -146,7 +141,6 @@ class Controller:
             return False
         return True
 
-    # ---- real-time loop -----------------------------------------------
     def _loop(self):
         while True:
             now = time.perf_counter()
@@ -200,7 +194,6 @@ class Controller:
                 self._record()
             sim.running = was
 
-    # ---- export --------------------------------------------------------
     def export(self):
         """Write a readable summary, a second-by-second timeline and the raw
         one-row file (see simulation/readable_export.py)."""
@@ -212,10 +205,6 @@ class Controller:
                               sim.settings, sim.metrics(), sim.history_detail, sim.event_log)
         return paths
 
-
-# =====================================================================
-# DATA FOR THE WEB PAGE
-# =====================================================================
 def options_payload(ctl):
     return {
         "presets": [{"name": n, "description": p["description"]} for n, p in PRESETS.items()],
@@ -243,7 +232,6 @@ def layout_payload(sim):
     env = sim.environment
     W, H, F = env.width, env.height, env.floors
 
-    # Walls merged into runs along x.
     walls = []
     for f in range(F):
         for y in range(H):
@@ -258,7 +246,6 @@ def layout_payload(sim):
                 walls.append([f, x0, x, y])
                 x += 1
 
-    # Floor rectangles by room colour.
     floors = []
     for f in range(F):
         colour = {}
@@ -286,7 +273,6 @@ def layout_payload(sim):
                         used.add((x + i, y + j))
                 floors.append([f, x - 0.5, x + w - 0.5, y - 0.5, y + h - 0.5, hexcol(c)])
 
-    # Stair steps (3 per flight cell): [f, x0, x1, y0, y1, top_fraction_of_floor]
     steps = []
     for cell in env.stair_flights:
         f, x, y = cell
@@ -343,7 +329,6 @@ def layout_payload(sim):
         "stair_cores": [{"name": core["name"], "west_x": core["west_x"],
                          "east_x": core["east_x"]} for core in env.stair_cores],
         "rooms": rooms, "site": site, "city": city,
-        # Room boxes (inner cells) - used only for decoration in the 3D view.
         "room_boxes": [[f, x0, y0, x1, y1, name] for (f, name), (x0, y0, x1, y1) in env.rooms.items()
                        if "stair" not in name.lower()],
         "elevators": [{"floor": e["floor"], "doors": [list(d) for d in e["doors"]]}
@@ -503,7 +488,6 @@ def state_payload(ctl, since, sel=None):
            "event": getattr(hz, "event", ""), "brigade_status": sim.brigade_status,
            "ems_status": sim.ems_status}
 
-    # ---- occupants -----------------------------------------------------
     people = []
     leave_bodies = int(sim.settings.get("leave_bodies", 0))
     found = sim.brigade.found if sim.brigade is not None else None
@@ -530,8 +514,7 @@ def state_payload(ctl, since, sel=None):
         carrier = getattr(a, "carried_by", None)
         if carrier is not None:
             if not a.in_chair:
-                continue      # drawn in the firefighter's arms
-            # In an evacuation chair, pushed just ahead of the helper.
+                continue      
             e = elevation(env, carrier)
             people.append({
                 "id": a.id, "out": 0, "x": r2(carrier.position[1]), "y": r2(carrier.position[2]),
@@ -540,7 +523,7 @@ def state_payload(ctl, since, sel=None):
                 "lift": 0, "ch": 1, "wc": 1, "mv": 1})
             continue
         car = getattr(a, "in_lift", None)
-        if car is not None:   # inside a lift car (hidden by the car, still followable)
+        if car is not None:  
             people.append({
                 "id": a.id, "out": 0, "x": r2(car.x), "y": 10.0, "e": round(car.pos, 3),
                 "l": int(math.floor(car.pos + 1e-6)), "p": r2(a.panic), "s": a.state,
@@ -568,7 +551,6 @@ def state_payload(ctl, since, sel=None):
                         and a.id in found) else 0})
     out["people"] = people
 
-    # ---- site areas that are set up during the incident ---------------------
     b = sim.brigade
     holding = 0.0
     if b is not None and b.holding_started is not None:
@@ -582,13 +564,11 @@ def state_payload(ctl, since, sel=None):
     out["windows"] = hz.window_openings() if hasattr(hz, "window_openings") else []
     out["water_on"] = bool(sim.brigade.water_on) if sim.brigade is not None else False
 
-    # ---- lifts -----------------------------------------------------------
     lifts = getattr(sim, "lifts", None)
     if lifts is not None:
         out["lifts"] = {"mode": lifts.mode, "status": lifts.status(),
                         "recall_floor": lifts.recall_floor, "cars": lifts.snapshot()}
 
-    # ---- fire brigade ----------------------------------------------------
     crews, trucks, hoses = [], [], []
     b = sim.brigade
     if b is not None:
@@ -600,7 +580,6 @@ def state_payload(ctl, since, sel=None):
                                "x": r2(v.pos[0]), "y": r2(v.pos[1]),
                                "hx": r2(v.heading[0]), "hy": r2(v.heading[1]),
                                "on": 1 if not v.arrived else 0})
-        # Earthquake with no fire: a search & rescue team (rescue gear, no hoses).
         usar = 1 if getattr(b, "quake", False) and b.rescue_only and not getattr(hz, "fire", ()) else 0
         for ff in b.firefighters:
             item = {"id": ff.id, "role": ff.role, "usar": usar,
@@ -623,7 +602,6 @@ def state_payload(ctl, since, sel=None):
             else:
                 item.update({"x": r2(ff.outside_pos[0]), "y": r2(ff.outside_pos[1])})
             crews.append(item)
-            # Hose line on the ground: truck -> firefighter (or -> door -> inside).
             if (ff.role in ("attack",) and not usar) or ff.spraying is not None:
                 if ff.done or ff.outside_purpose == "return" or ff.state == "Back at truck":
                     continue
@@ -651,7 +629,6 @@ def state_payload(ctl, since, sel=None):
                   "on": 1 if L.phase == "en route" else 0, "rescues": L.rescues}
     out["ladder"] = ladder
 
-    # ---- EMS -------------------------------------------------------------
     medics, vehicles = [], list(trucks)
     ems = sim.ems
     if ems is not None:
@@ -669,7 +646,6 @@ def state_payload(ctl, since, sel=None):
                            "tag": getattr(pm.patient, "triage", None) if carrying else None})
     out["medics"], out["vehicles"] = medics, vehicles
 
-    # ---- fire, smoke, damage -------------------------------------------------
     fire = getattr(hz, "fire", ())
     out["fire"] = [c for cell in fire for c in cell]
     wet = set(getattr(hz, "extinguished", set())) | set(getattr(hz, "sprinkler_out", set()))
@@ -697,11 +673,9 @@ def state_payload(ctl, since, sel=None):
             "phase": hz.phase, "g": round(level, 3), "peis": hz.peis,
             "after": 1 if shock is not None and shock[4] == "aftershock" else 0,
             "pfa": [round(level * a, 3) for a in hz.amp],
-            # objects that came down in the last 1.2 s (falling animation)
             "falling": [l for l in hz.landed if now - l[4] < 1.2],
             "debris": [v for (f, x, y), k in hz.debris.items() for v in (f, x, y, kinds[k])],
             "jammed": [v for c in sorted(hz.jammed) for v in c],
-            # progress of occupants forcing a door: [f, x, y, share done, stage]
             "work": [[c[0], c[1], c[2], round(min(1.0, t[2] / t[0]), 2) if t[1] else
                       round(min(0.95, t[2] / (60.0 if t[3] == 1 else 90.0)), 2), t[3]]
                      for c, t in hz.civ_tasks.items() if c in hz.jammed and t[2] > 0],
@@ -719,7 +693,7 @@ def state_payload(ctl, since, sel=None):
                     for v in cell]
     alarm_time = float(sim.settings.get("alarm_delay", 0.0))
     if sim.scenario == "Earthquake":
-        alarm_time = hz.alarm_time          # earthquake alarm, then the evacuation alarm
+        alarm_time = hz.alarm_time          
     fire_left = bool(getattr(hz, "fire", ()))
     out["alarm"] = sim.elapsed >= alarm_time and (sim.remaining > 0 or fire_left)
     out["detail"] = detail_payload(sim, sel)
@@ -736,11 +710,9 @@ def state_payload(ctl, since, sel=None):
     else:
         out["origin_text"] = ""
 
-    # ---- city ---------------------------------------------------------------
     life = sim.city
     out["cars"] = [[r2(c.pos[0]), r2(c.pos[1]), r2(c.heading[0]), r2(c.heading[1]),
                     hexcol(c.colour)] for c in life.cars]
-    # quake: 0 normal, 1 crouched covering head, 2 running
     out["peds"] = [[p.id, r2(p.pos[0]), r2(p.pos[1]),
                     1 if p.state in ("watching", "gathered") else 0, hexcol(p.colour),
                     1 if p.phone else 0, 1 if p.moving else 0,
@@ -749,7 +721,6 @@ def state_payload(ctl, since, sel=None):
                    for p in life.pedestrians]
     out["road_closed"] = life.road_closed
 
-    # ---- numbers --------------------------------------------------------------
     m = sim.metrics()
     out["metrics"] = m
     out["kpi"] = {"inside": sim.remaining, "evacuated": sim.evacuated - sim.rescued,
@@ -776,10 +747,7 @@ def state_payload(ctl, since, sel=None):
     return out
 
 
-# =====================================================================
-# SENSITIVITY ANALYSIS (background job; see simulation/analysis.py)
-# =====================================================================
-from simulation import analysis as sens  # noqa: E402
+from simulation import analysis as sens  
 
 
 class AnalysisJob:
@@ -828,7 +796,7 @@ class AnalysisJob:
         except InterruptedError:
             with self.lock:
                 self.state.update({"status": "stopped", "message": "Stopped"})
-        except Exception as exc:            # report, don't kill the server
+        except Exception as exc:         
             with self.lock:
                 self.state.update({"status": "error", "message": f"Error: {exc}"})
 
@@ -863,9 +831,6 @@ class AnalysisJob:
 ANALYSIS = AnalysisJob()
 
 
-# =====================================================================
-# ONE-CLICK REPORT (printable HTML page for the current run)
-# =====================================================================
 SETTING_LABELS = {
     "hazard": "Scenario type", "agent_count": "Occupants", "walking_speed": "Walking speed (x)",
     "hazard_intensity": "Fire strength (x)", "fire_spread": "Fire spread speed (x)",
@@ -1071,10 +1036,6 @@ scenarios over many seeds (run_experiments.py) before drawing conclusions.</p>
 </ul>
 </body></html>"""
 
-
-# =====================================================================
-# HTTP SERVER
-# =====================================================================
 CTL = None
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
                  ".js": "text/javascript; charset=utf-8", ".png": "image/png",
@@ -1082,7 +1043,7 @@ CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):            # keep the terminal quiet
+    def log_message(self, fmt, *args):            
         pass
 
     def _json(self, data, status=200):
@@ -1156,7 +1117,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/frame":
             q = parse_qs(url.query)
             data = ctl.frame(int(q.get("i", ["0"])[0]))
-            if data is None:                       # nothing recorded yet: live state
+            if data is None:                     
                 with ctl.lock:
                     data = state_payload(ctl, 10 ** 9)
             return self._json(data)
@@ -1188,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
             if preset not in PRESETS:
                 preset = sens.DEFAULT_BASELINE
             runs = max(2, min(50, int(body.get("runs", 10))))
-            with ctl.lock:                      # pause the live run: the batch needs the CPU
+            with ctl.lock:                      
                 ctl.sim.running = False
                 agents = int(ctl.settings.get("agent_count", 45))
             started = ANALYSIS.start(preset, runs, agents)
@@ -1215,7 +1176,7 @@ class Handler(BaseHTTPRequestHandler):
                 ctl.preset = name
                 ctl.settings = build_settings(name, agent_count=agents)
                 ok = ctl.rebuild()
-                ctl.message = ""          # no pop-up: the description is in the panel
+                ctl.message = ""        
             else:
                 ok = False
         elif url.path == "/api/setting":
@@ -1266,8 +1227,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    # Reusing the address avoids "port busy" right after a restart on
-    # Linux/macOS; on Windows it would let two servers share one port.
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
 
@@ -1284,9 +1243,8 @@ def make_server(preferred):
 def main():
     global CTL, HOST
     CTL = Controller()
-    cloud = bool(os.environ.get("PORT"))      # set by hosting services such as Render
+    cloud = bool(os.environ.get("PORT"))     
     if cloud:
-        # Online: listen on all network interfaces, on the port the host gives us.
         HOST = "0.0.0.0"
         server, port = Server((HOST, int(os.environ["PORT"])), Handler), int(os.environ["PORT"])
     else:

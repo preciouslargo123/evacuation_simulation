@@ -1,15 +1,5 @@
 from .base import BaseHazard
-
-
 class DrillHazard(BaseHazard):
-    """
-    Evacuation drill: the alarm sounds but there is no fire or smoke.
-
-    Used as the baseline scenario, so that the effect of a hazard on
-    evacuation time and congestion can be measured against a run with
-    identical occupants and no hazard.
-    """
-
     name = "Drill"
 
     def __init__(self, environment, **_ignored):

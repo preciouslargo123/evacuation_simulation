@@ -1,4 +1,3 @@
-// Dashboard: talks to the Python simulation through its API and drives the 3D view.
 import { SceneView } from './scene.js';
 import { Sound } from './sound.js';
 
@@ -10,7 +9,6 @@ const api = {
   }).then(r => r.json()),
 };
 
-// Slider definitions: [key, label, format digits, scale, unit]
 const SLIDERS = {
   scenarioSliders: [
     ['hazard_intensity', 'Fire strength', 1, 1, 'x'],
@@ -68,8 +66,8 @@ const sound = new Sound();
 const BLOCKS = [['west_exit', 'West exit'], ['east_exit', 'East exit'],
                 ['west_stair', 'West stair'], ['east_stair', 'East stair']];
 
-let options = null;       // presets, ranges ...
-let ctl = null;           // current preset / settings from the server
+let options = null;       
+let ctl = null;           
 let view = null;
 let state = null;
 let layoutVersion = -1;
@@ -78,9 +76,8 @@ let speeds = [0.25, 0.5, 1, 2, 4, 8];
 let lastMessage = '';
 let toastTimer = null;
 let replay = null;
-let heatKind = '';        // heatmap shown over the floors ('' = none)        // replay: frame index being shown, or null = live
+let heatKind = '';        
 
-// ---------------------------------------------------------------------
 function toast(text) {
   if (!text || text === lastMessage) return;
   lastMessage = text;
@@ -110,17 +107,12 @@ async function post(path, body) {
   return data;
 }
 
-// ---------------------------------------------------------------------
-// Panel construction
-// ---------------------------------------------------------------------
-// Which disaster a preset belongs to (from the server's menu).
 function disasterOf(preset) {
   for (const d of options.disasters)
     for (const g of d.groups) if (g.presets.includes(preset)) return d.name;
   return null;
 }
 
-// Fill the scenario list with one disaster's presets, in labelled groups.
 function fillPresets(disaster) {
   const d = options.disasters.find(x => x.name === disaster) || options.disasters[0];
   $('presetSelect').innerHTML = d.groups.map(g =>
@@ -133,13 +125,11 @@ function buildPanel() {
   const ds = $('disasterSelect');
   ds.innerHTML = options.disasters.map(d => `<option value="${d.name}">${d.label}</option>`).join('');
   ds.onchange = () => {
-    // Switching disaster loads that disaster's first scenario.
     const d = options.disasters.find(x => x.name === ds.value);
     fillPresets(ds.value);
     post('/api/preset', { name: d.groups[0].presets[0] });
   };
   fillPresets(options.disasters[0].name);
-  // Analysis tab: fire and earthquake baselines, grouped the same way.
   $('anPreset').innerHTML = options.disasters.filter(d => d.name !== 'Drill').map(d =>
     d.groups.map(g => `<optgroup label="${d.name} - ${g.label}">` +
       g.presets.map(n => `<option value="${n}">${n}</option>`).join('') + '</optgroup>').join('')
@@ -239,7 +229,6 @@ function buildPanel() {
   $('btnSeed').onclick = () => post('/api/seed', { fixed: !ctl.fixed_seed, value: Number($('seedValue').value) });
   $('seedValue').onchange = () => post('/api/seed', { fixed: ctl.fixed_seed, value: Number($('seedValue').value) });
 
-  // Tabs.
   document.querySelectorAll('.tabs button').forEach(b => {
     b.onclick = () => {
       document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -250,9 +239,8 @@ function buildPanel() {
     };
   });
 
-  // Run controls.
   $('btnRun').onclick = () => {
-    if (replay !== null) { setReplay(null); }        // back to the live run first
+    if (replay !== null) { setReplay(null); }      
     post('/api/run', { running: !(state && state.running) });
   };
   $('btnStep').onclick = () => { setReplay(null); post('/api/step', { seconds: 1 }); };
@@ -267,7 +255,6 @@ function buildPanel() {
   $('btnFaster').onclick = () => changeSpeed(1);
   $('btnExport').onclick = () => post('/api/export');
 
-  // View controls.
   document.querySelectorAll('#floorButtons button').forEach(b => {
     b.onclick = () => setFloor(b.dataset.floor === 'all' ? null : Number(b.dataset.floor));
   });
@@ -294,7 +281,6 @@ function buildPanel() {
   };
   $('spacing').oninput = () => view.setSpacing(Number($('spacing').value));
 
-  // Collapsible controls, hideable panel, full screen.
   $('btnTools').onclick = () => {
     const hide = !$('viewTools').classList.contains('collapsed');
     $('viewTools').classList.toggle('collapsed', hide);
@@ -305,15 +291,13 @@ function buildPanel() {
   $('btnPanel').onclick = () => setPanel(document.body.classList.contains('panel-hidden'));
   $('btnFull').onclick = () => toggleFullscreen();
   document.addEventListener('fullscreenchange', () => {
-    if (!document.fullscreenElement) setCinema(false);   // Esc pressed in the browser
+    if (!document.fullscreenElement) setCinema(false);   
   });
-  // Playback bar on the 3D view: play / pause / resume, +1 s and speed.
   $('rbRun').onclick = () => $('btnRun').click();
   $('rbStep').onclick = () => $('btnStep').click();
   $('rbSlower').onclick = () => $('btnSlower').click();
   $('rbFaster').onclick = () => $('btnFaster').click();
 
-  // Collapsible settings sections (open / closed is remembered).
   document.querySelectorAll('details.sect').forEach(d => {
     try {
       const v = localStorage.getItem('sect:' + d.dataset.key);
@@ -328,7 +312,6 @@ function buildPanel() {
       .forEach(d => { d.open = b.dataset.all === 'open'; });
   });
 
-  // Camera views, tour and graphics quality.
   $('viewSelect').onchange = () => {
     const v = $('viewSelect').value;
     if (v) { setFollow(null); setTour(false); view.viewPreset(v); }
@@ -391,7 +374,7 @@ function renderControls() {
   const p = options.presets.find(x => x.name === ctl.preset);
   $('presetDesc').textContent = p ? p.description : '';
   const quake = s.hazard === 'Earthquake';
-  const fire = s.hazard === 'Fire' || quake;      // fire settings matter if a fire follows the quake
+  const fire = s.hazard === 'Fire' || quake;      
   $('quakeBox').classList.toggle('hidden', !quake);
   $('fireBox').classList.toggle('hidden', quake);
   $('brigadeTitle').textContent = quake ? 'Search & rescue team (fire trucks)' : 'Fire brigade';
@@ -438,10 +421,7 @@ function renderControls() {
   $('settingsLine').textContent = line;
 }
 
-// ---------------------------------------------------------------------
-// State display
-// ---------------------------------------------------------------------
-// ---- sensitivity analysis -------------------------------------------------
+
 let lastAnalysis = null;
 let analysisTimer = null;
 const fmtNum = (v, d = 2) => (v === null || v === undefined || Number.isNaN(v)) ? '-' : v.toFixed(d);
@@ -509,8 +489,7 @@ function renderState(st) {
   renderHeatLegend(st);
   if (!!st.power_out !== !!view.powerOut) {
     view.setPowerOut(!!st.power_out);
-    // The night power-failure setting turns the scene to night; an
-    // earthquake power cut in the daytime only puts the building lights out.
+    
     if (st.power_out && !view.night && st.scenario !== 'Earthquake') {
       setSky('night');
     }
@@ -655,9 +634,6 @@ function drawChart(total) {
   g.fillText('0:00', pad, h - 6);
 }
 
-// ---------------------------------------------------------------------
-// Loops
-// ---------------------------------------------------------------------
 async function loadLayout() {
   const layout = await api.get('/api/layout');
   layoutVersion = layout.layout_version;
@@ -688,7 +664,6 @@ async function poll() {
   setTimeout(poll, 50);
 }
 
-// Full screen: only the 3D simulation is shown (no bars, panel or buttons).
 function setCinema(on) {
   document.body.classList.toggle('fullscreen', on);
   if (on) {
@@ -711,14 +686,10 @@ function toggleFullscreen() {
     return;
   }
   setCinema(true);
-  // Also make the browser window full screen (if the browser allows it).
   if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {});
 }
 
-// Landing page (editorial): the office alone at dusk in a dark street, a
-// giant wordmark behind it, traffic and people moving. Hovering a scenario
-// previews it (the pantry glows / the camera shakes); clicking runs it.
-let landingStep = 0;          // 0 = closed, 1 = open
+let landingStep = 0;          
 
 function showLanding(on) {
   const el = $('landing');
@@ -741,10 +712,6 @@ function showLanding(on) {
   }
 }
 
-// Animated hand-over from the landing page to the simulation:
-// 1) the landing page slides away, 2) a title card names the scenario while
-// the scenario loads, 3) the city returns to daylight and the camera swoops
-// in from high above while the simulation's panels slide into place.
 let entering = false;
 const SCENARIO_CARD = {
   fire: ['Building fire', 'Ignition in the 3rd-floor pantry', '#ff7a59'],
@@ -765,9 +732,8 @@ async function enterSimulation(btn) {
   tr.classList.remove('hidden');
   const load = btn.dataset.start ? post('/api/preset', { name: btn.dataset.start }) : Promise.resolve();
   await wait(420);
-  tr.classList.add('show');                        // fade to the title card
+  tr.classList.add('show');                       
   await Promise.all([load, wait(1350)]);
-  // Behind the card: back to the normal city, camera high above it.
   landingStep = 0;
   land.classList.add('gone'); land.classList.remove('l-exit', 'leaving');
   btn.classList.remove('picked');
@@ -777,10 +743,10 @@ async function enterSimulation(btn) {
   view.camera.position.set(L.width / 2 + 120, 150, L.height / 2 + 170);
   view.controls.target.set(L.width / 2, 0, L.height / 2);
   view.viewPreset('overview');
-  if (view.flyTo) view.flyTo.speed = 1.5;          // a slow, smooth swoop
+  if (view.flyTo) view.flyTo.speed = 1.5;         
   document.body.classList.remove('intro');
   document.body.classList.add('app-enter');
-  tr.classList.remove('show');                     // reveal: camera swoops in, panels slide in
+  tr.classList.remove('show');                     
   await wait(1400);
   tr.classList.add('hidden');
   document.body.classList.remove('app-enter');
@@ -814,7 +780,6 @@ function initLanding() {
     }
     b.onclick = () => enterSimulation(b);
   });
-  // Info sheets (About / Controls / Credits / Learn more).
   document.querySelectorAll('[data-sheet]').forEach(b => {
     b.onclick = () => {
       const sheet = $('lSheet');
@@ -852,7 +817,7 @@ function frame() {
 }
 
 function keyboard(e) {
-  if (landingStep) {                 // landing page: only Enter / Esc
+  if (landingStep) {                 
     if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); document.querySelector('.l-enter').click(); }
     else if (e.key === 'Escape') $('lSheet').classList.add('hidden');
     return;
@@ -863,7 +828,7 @@ function keyboard(e) {
     if (document.fullscreenElement) document.exitFullscreen();
     return;
   }
-  if (e.key === 'Escape') {          // works even after using a slider or dropdown
+  if (e.key === 'Escape') {          
     if (e.target.blur) e.target.blur();
     setPlacing(false);
     setFollow(null);
@@ -902,7 +867,6 @@ async function main() {
   await loadLayout();
   window.addEventListener('keydown', keyboard);
 
-  // Place the fire by clicking in the 3D view.
   let down = null;
   $('scene').addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   $('scene').addEventListener('pointerup', async (e) => {
@@ -910,7 +874,7 @@ async function main() {
     if (!view.placing) {
       const key = view.pickEntity(e.clientX, e.clientY);
       if (key) setFollow(key);
-      else if (view.follow) setFollow(null);     // click on empty space: stop following
+      else if (view.follow) setFollow(null);     
       return;
     }
     const cell = view.pickCell(e.clientX, e.clientY);
@@ -922,7 +886,7 @@ async function main() {
   initLanding();
   poll();
   frame();
-  window.__app = { view, get state() { return state; } };   // for testing
+  window.__app = { view, get state() { return state; } };    
 }
 
 main();

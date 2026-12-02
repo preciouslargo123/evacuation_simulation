@@ -20,9 +20,9 @@ from hazards.earthquake import EarthquakeHazard, REPORT_DELAY, MISSING_AFTER
 
 from config import AGENT_COUNT, DEFAULT_HAZARD_INTENSITY
 
-LUNCH_SHARE = 0.5               # lunchtime: share of the people in the cafeteria
-EVENING_SHARE = 0.25            # evening: share of the people still in
-EVENING_EXTRA_ABSENCE = 0.4     # evening: wardens more likely to have gone home
+LUNCH_SHARE = 0.5               
+EVENING_SHARE = 0.25            
+EVENING_EXTRA_ABSENCE = 0.4     
 
 
 SCENARIOS = {
@@ -31,20 +31,12 @@ SCENARIOS = {
     "Drill": DrillHazard,
 }
 
-# Ground shaking at which people outside crouch (evacuees, responders).
 OUTSIDE_COVER_G = 0.05
-# Where a fire after the earthquake can start (gas or electrical sources).
 QUAKE_IGNITION_ORIGINS = ("pantry", "cafeteria", "server")
-# A person hit by a falling object: probabilities of a minor / serious /
-# fatal injury when unprotected (modelling assumption; covering under a
-# desk or table removes most of the risk - see Occupant.cover_protection).
-# Heavy debris and toppling furniture can also TRAP someone (cannot get out
-# alone, needs freeing), even without a serious injury. Taking cover under a
-# desk lowers the chance only partly - the desk can be boxed in [A].
+
 STRIKE_TRAP = {"heavy": 0.35, "shelf": 0.30}
 TRAP_COVER_EFFECT = 0.6
-# A heavy section of ceiling also catches people right next to where it lands,
-# with half the chances [A].
+
 HEAVY_SPREAD = 0.5
 STRIKE_INJURY = {
     "tiles":   (0.25, 0.00, 0.000),
@@ -53,10 +45,8 @@ STRIKE_INJURY = {
     "shelf":   (0.40, 0.30, 0.020),
 }
 
-# Outside the building (grid units; the building spans x 0..29, y 0..23).
 ASSEMBLY_POINTS = {"West": (-13.0, 4.0), "East": (42.0, 4.0)}
-TRIAGE_POINT = (-13.0, 15.0)     # injured evacuees go to the ambulance
-
+TRIAGE_POINT = (-13.0, 15.0)    
 
 NOT_MOVING_STATES = {"Waiting", "Sheltering", "Incapacitated", "Casualty", "In lift", "Safe"}
 
@@ -70,9 +60,7 @@ class Simulation:
         seed=None,
         settings=None
     ):
-        # A complete settings dict (see simulation/scenarios.py) takes
-        # priority. The positional arguments are kept so older code
-        # such as Simulation("Fire", 45, 1.0, 1.0) still works.
+
         if settings is None:
             settings = build_settings(
                 hazard=scenario,
@@ -82,13 +70,11 @@ class Simulation:
             )
         self.settings = build_settings(**settings)
         self.seed = seed
-        # The dashboard keeps the fire and firefighters running after the
-        # last occupant is out; experiments stop at that point.
+
         self.run_after_finish = False
 
         self.reset()
 
-    # Read-only shortcuts used by the dashboard and older code.
     @property
     def agent_count(self):
         return int(self.settings["agent_count"])
@@ -109,16 +95,14 @@ class Simulation:
         if seed is not None:
             self.seed = seed
 
-        # Private random-number generator for this run. With a seed the
-        # run is fully reproducible; without one it is different each time.
+     
         self.rng = random.Random(self.seed)
 
         s = self.settings
         self.environment = Building(blocked=s["blocked"])
 
         if self.scenario == "Earthquake":
-            # The earthquake's own random numbers come from the hazard; the
-            # possible ignition point is picked with a derived generator.
+         
             qseed = random.Random(None if self.seed is None
                                   else (int(self.seed) * 6364136223846793005 + 11) & 0xFFFFFFFF)
             origin = resolve_origin(qseed.choice(QUAKE_IGNITION_ORIGINS))
@@ -135,8 +119,7 @@ class Simulation:
                 smoke_multiplier=s["smoke_amount"],
                 early_warning=bool(int(s.get("eq_warning", 0))),
             )
-            # The cue to leave is the end of the shaking (PHIVOLCS drill:
-            # drop, cover and hold, then evacuate once it stops).
+
             s["alarm_delay"] = round(self.hazard.shake_end, 1)
         elif self.scenario == "Fire":
             self.hazard = FireHazard(
@@ -162,18 +145,15 @@ class Simulation:
         cells = self.environment.random_spawn_cells()
         self._walkable_cell_count = max(1, len(cells))
         if self.scenario == "Fire":
-            # Nobody starts within 2 cells of the ignition point (the fire
-            # is assumed to start at an unattended object).
+
             of, ox, oy = self.hazard.origin
             cells = [c for c in cells
                      if not (c[0] == of and abs(c[1] - ox) + abs(c[2] - oy) <= 2)]
         self.rng.shuffle(cells)
-        # People who start where the fire may cut them off.
         self.trapped_start = []
         chosen = []
         trapped = s.get("trapped_room")
         if trapped:
-            # Trapped presets: a given room, with a fixed or random count.
             name, floor, count = trapped[0], int(trapped[1]), trapped[2]
             if isinstance(count, (list, tuple)):
                 count = self.rng.randint(int(count[0]), int(count[1]))
@@ -184,19 +164,16 @@ class Simulation:
             inside = [c for c in cells if c[0] == floor and x0 <= c[1] <= x1 and y0 <= c[2] <= y1]
             chosen = inside[:int(count)]
         elif self.scenario == "Fire" and int(s.get("trapped_max", 0)) > 0:
-            # Any fire: 0..trapped_max people start in rooms whose way out
-            # passes close to where the fire starts.
+
             count = self.rng.randint(0, int(s["trapped_max"]))
             behind = self._rooms_behind_fire()
-            # Prefer spots in other rooms (behind a door, out of sight of the
-            # fire); the far side of the fire's own room otherwise.
+
             origin_room = self.environment.room_at(self.hazard.origin)
             other = [c for c in cells if c in behind
                      and self.environment.room_at(c) not in (origin_room, None)]
             same = [c for c in cells if c in behind and c not in other]
             chosen = (other + same)[:count]
-        # Time of day: lunchtime fills the cafeteria; in the evening only a
-        # quarter of the people are still in.
+
         tod = int(s.get("time_of_day", 0))
         n_people = self.agent_count
         if tod == 2:
@@ -228,23 +205,17 @@ class Simulation:
                 )
             )
 
-        # People who start where the fire may cut them off react late (they
-        # are the ones who did not notice the alarm at first).
         start_cells = set(self.trapped_start)
         for agent in self.agents:
             if agent.cell in start_cells:
                 agent.make_unaware(self.rng)
 
-        # Visitors (own RNG): they only know the main entrance.
         vrng = random.Random(None if self.seed is None else (int(self.seed) * 92821 + 5) & 0xFFFFFFFF)
         share = float(s.get("visitors", 0.0))
         for agent in self.agents:
             if agent.cell not in start_cells and vrng.random() < share:
                 agent.make_visitor()
 
-        # Fire wardens: up to N per floor (the first occupants in random spawn
-        # order who are staff and not mobility-impaired). Each sweeps the rooms
-        # nearest to them. A warden may be away that day.
         self.absent_wardens = []
         per_floor = int(s["fire_wardens"])
         absence = float(s.get("warden_absence", 0.0)) + (EVENING_EXTRA_ABSENCE if tod == 2 else 0.0)
@@ -258,8 +229,7 @@ class Simulation:
                         break
                     if any(abs(agent.cell[1] - w.cell[1]) + abs(agent.cell[2] - w.cell[2]) < 6
                            for w in wardens):
-                        continue                    # spread them over the floor
-                    wardens.append(agent)
+                        continue                   
                 present = []
                 for w in wardens:
                     if vrng.random() < absence:
@@ -284,23 +254,19 @@ class Simulation:
         self.elapsed = 0.0
         self.running = False
 
-        # Background city life (traffic, pedestrians, bystanders). Own RNG
-        # derived from the seed, so it never changes the model results.
+        
         city_seed = self.seed if self.seed is not None else random.randrange(2 ** 31)
         self.city = CityLife(self, city_seed)
-        # Lifts: normal service until the alarm, then fire recall.
         self.lifts = ElevatorSystem(self, city_seed)
         self.environment.lift_system = self.lifts
         if hasattr(self.hazard, "prop_doors"):
             self.hazard.prop_doors(float(s.get("doors_propped", 0.0)),
                                    random.Random((int(city_seed) * 31 + 7) & 0xFFFFFFFF))
 
-        # Groups (families, friends, colleagues). Own RNG so that changing the
-        # group share does not reshuffle everything else in the run.
+
         self._form_groups(float(s.get("groups", 0.0)), city_seed)
 
-        # Night-time power failure: building lights out after the fire has
-        # damaged the wiring (30-90 s after it starts); emergency lighting only.
+       
         self.environment.power_out = False
         self.environment.ff_on_stairs = []
         self.power_fail_time = None
@@ -309,24 +275,20 @@ class Simulation:
             self.power_fail_time = prng.uniform(30.0, 90.0)
         if self.scenario == "Earthquake":
             self.power_fail_time = self.hazard.power_cut_time
-            # Who drops, covers and holds (own RNG: the share does not
-            # reshuffle the rest of the run).
+
             drng = random.Random((int(city_seed) * 48271 + 3) & 0xFFFFFFFF)
             share = float(s.get("eq_dch", 1.0))
             for agent in self.agents:
                 agent.dch = drng.random() < share
                 agent.freeze_type = "freeze" if drng.random() < 0.5 else "run"
-        self.quake_strikes = []          # (time, occupant id, object, injury)
+        self.quake_strikes = []         
 
-        # history: (time, safe, remaining, density) - used by the chart
         self.history = []
-        # detailed history: one dict per second, for analysis/export
         self.history_detail = []
 
         self.event_log = [f"{self.scenario} scenario initialized"]
         self._fire_floors_logged = set(getattr(self.hazard, "floors_reached", set()))
         if self.scenario == "Earthquake":
-            # A fire after the quake starts on the ignition floor - not a "spread".
             self._fire_floors_logged = {self.hazard.origin[0]}
         if s["blocked"]:
             self.event_log.append("Unavailable: " + ", ".join(s["blocked"]))
@@ -344,9 +306,6 @@ class Simulation:
         self._brigade_logged = set()
         self._recovered_logged = set()
 
-    # -------------------------------------------------
-    # UPDATE
-    # -------------------------------------------------
 
     def update(self, dt):
         if not self.running:
@@ -359,8 +318,6 @@ class Simulation:
 
         snapshot = list(self.agents)
 
-        # Cell occupancy (occupants still inside) for the crowd-capacity
-        # rule. Agents update it as they move.
         occupancy = {}
         for agent in snapshot:
             if not agent.evacuated and not agent.casualty and agent.in_lift is None:
@@ -383,7 +340,6 @@ class Simulation:
                                   "battery emergency lighting and exit signs only")
             self.lifts.power_failure()
 
-        # Firefighters climbing the stairs (for the counterflow rule).
         ff_up = []
         if self.brigade is not None:
             flights = getattr(self.environment, "stair_flights", ())
@@ -459,16 +415,9 @@ class Simulation:
         if self_evacuating:
             return False
         if any(a.needs_rescue for a in self.agents):
-            # With a brigade: wait until everyone is rescued or lost.
-            # Without one: continue until the fire has burned out, so
-            # the fate of people left inside is decided by the model.
             if self.brigade is not None or getattr(self.hazard, "fire", ()):
                 return False
         return True
-
-    # -------------------------------------------------
-    # OUTSIDE THE BUILDING (visual: walk to assembly point)
-    # -------------------------------------------------
 
     def _rooms_behind_fire(self):
         """Cells (on the fire's floor) that the fire could cut off: with the
@@ -508,22 +457,10 @@ class Simulation:
                 out.add(c)
         return out
 
-    # -----------------------------------------------------------------
-    # ASET / RSET (available vs required safe escape time) per floor
-    # -----------------------------------------------------------------
-    # ASET: when the floor's escape routes (its corridors) become untenable
-    # by either common criterion (assumed thresholds, cf. BS 7974 / SFPE):
-    #   * visibility below 10 m for a light-emitting exit sign: Jin (1978)
-    #     V = 8 / Cs, so Cs > 0.8 1/m. Smoke concentration c (0..1) in this
-    #     model is mapped to Cs = SMOKE_EXTINCTION * c (assumption), so the
-    #     limit is c >= 0.4, over more than TENABILITY_SHARE of the corridors;
-    #   * air temperature at head height above 60 C (layer model).
-    # RSET: time the last person who started on that floor reached a
-    # protected stair, another floor or the outside.
-    SMOKE_EXTINCTION = 2.0          # 1/m at concentration 1.0 (assumption)
-    VISIBILITY_LIMIT = 10.0         # m
-    SIGN_K = 8.0                    # light-emitting exit sign (Jin)
-    HEAD_TEMP_LIMIT = 60.0          # C
+    SMOKE_EXTINCTION = 2.0         
+    VISIBILITY_LIMIT = 10.0       
+    SIGN_K = 8.0                  
+    HEAD_TEMP_LIMIT = 60.0        
     TENABILITY_SHARE = 0.20
 
     def _update_tenability(self, dt):
@@ -554,7 +491,7 @@ class Simulation:
             if n == 0:
                 continue
             smoky = int((h.smoke_field[f][cells] >= limit_c).sum())
-            temp = 20.0 + (h.layer_temp[k] - 20.0) * 0.5      # head height, standing
+            temp = 20.0 + (h.layer_temp[k] - 20.0) * 0.5    
             reason = None
             if smoky > self.TENABILITY_SHARE * n:
                 reason = "visibility below 10 m"
@@ -575,7 +512,7 @@ class Simulation:
             people = [a for a in self.agents if self.start_floor.get(a.id) == f]
             if not people:
                 continue
-            for a in people:     # got out in the very last step
+            for a in people:   
                 if a.id not in self.left_floor and a.evacuated:
                     self.left_floor[a.id] = a.evacuation_time
             left = [self.left_floor[a.id] for a in people if a.id in self.left_floor]
@@ -593,10 +530,6 @@ class Simulation:
                         "still_on_floor_at_aset": late})
         return out
 
-    # -----------------------------------------------------------------
-    # Heatmaps: where people crowded, where they took their dose, where
-    # they died (per grid cell, over the whole run).
-    # -----------------------------------------------------------------
     def _accumulate_maps(self, dt, before):
         if not hasattr(self, "map_crowd"):
             self.map_crowd, self.map_dose, self.map_deaths = {}, {}, {}
@@ -605,9 +538,7 @@ class Simulation:
             if a.evacuated or a.recovered:
                 continue
             cell = a.cell
-            # Crowding counts people on the move (walking, queuing, in the
-            # stairs) - not people still at their desks before they react,
-            # sheltering behind a door, riding a lift, or down.
+
             if not a.casualty and a.state not in NOT_MOVING_STATES:
                 self.map_crowd[cell] = self.map_crowd.get(cell, 0.0) + dt
             gained = a.dose - self._last_dose.get(a.id, 0.0)
@@ -644,9 +575,7 @@ class Simulation:
         if kind == "deaths" or len(values) < 20:
             top = max(values)
         else:
-            # Scale to the 95th percentile: one spot where a person stood still
-            # for a long time would otherwise turn every corridor dark blue.
-            # The few cells above it show as the top colour ("or more").
+
             top = float(np.percentile(values, 95))
         return [[c[0], c[1], c[2], round(min(1.0, v / top), 3)] for c, v in data.items() if v > 0], top
 
@@ -680,8 +609,7 @@ class Simulation:
             mates.sort(key=lambda b: abs(b.cell[1] - a.cell[1]) + abs(b.cell[2] - a.cell[2]))
             members = [a] + mates[:size - 1]
             gid = len(self.groups) + 1
-            # They gather before leaving: the group starts when its slowest
-            # member is ready, plus a short gathering time.
+
             delay = max(m.reaction_delay for m in members) + grng.uniform(*GROUP_GATHER_TIME)
             for m in members:
                 m.group = members
@@ -739,14 +667,13 @@ class Simulation:
         search & rescue team; injured people -> ambulances."""
         b, e, h = self.brigade, self.ems, self.hazard
         t = self.elapsed
-        # A fire after the rescue team was sent: report it, fire engines come.
         if b is not None and b.dispatched and b.rescue_only and h.ignited and h.fire \
                 and h.ignition_age >= 10.0:
             b.fire_reported(t)
         if (b is None or b.dispatched) and (e is None or e.dispatched):
             return
         if t < h.shake_end:
-            return                      # calls go out once the shaking stops
+            return                 
         rescue, injured = None, None
         if h.ignited and h.fire and h.ignition_age >= 10.0:
             rescue = "fire reported"
@@ -771,8 +698,7 @@ class Simulation:
     def _apply_strikes(self, snapshot):
         """Falling objects that landed this step hit whoever is there."""
         hz = self.hazard
-        # Someone standing in a doorway or on a stair cell when it is damaged
-        # keeps it passable (the door cannot jam shut on them).
+
         if hz.jammed or hz.collapsed:
             here = {a.cell for a in snapshot if not a.evacuated and a.in_lift is None}
             for c in list(hz.jammed & here):
@@ -789,7 +715,7 @@ class Simulation:
         for cell, kind in hz.new_falls:
             people = [(a, 1.0) for a in where.get(cell, [])]
             if people:
-                hz.occupied_block(cell)          # debris lies around them
+                hz.occupied_block(cell)         
             if kind == "heavy":
                 f, x, y = cell
                 for dx in (-1, 0, 1):
@@ -821,7 +747,7 @@ class Simulation:
                         "heavy": "a section of ceiling", "shelf": "a toppling shelf"}[kind]
                 self.quake_strikes.append((round(self.elapsed, 1), a.id, kind, hurt,
                                            protect > 0, bool(a.pinned)))
-                if (a.trauma, a.pinned) != before:       # log only a change for the worse
+                if (a.trauma, a.pinned) != before:      
                     cover = " (was taking cover)" if protect > 0 else ""
                     text = {"minor": "slightly injured", "serious": "seriously injured",
                             "fatal": "killed", None: "caught"}[hurt]
@@ -835,12 +761,10 @@ class Simulation:
         step_out = -1.2 if side == "West" else 1.2
         agent.outside_pos = [x + step_out, float(y)]
         if (agent.injured or agent.rescued) and self.scenario in ("Fire", "Earthquake"):
-            # Patients go to the triage area to be seen by paramedics.
             agent.patient = True
             if agent.rescued and agent.incapacitated and self.ems is not None \
                     and self.ems.crew_on_scene():
-                # Cannot walk: laid down outside the exit, where paramedics
-                # collect them with a stretcher.
+
                 agent.outside_goal = tuple(agent.outside_pos)
                 agent.outside_route = []
                 agent.treatment_state = "at exit"
@@ -854,17 +778,14 @@ class Simulation:
                         TRIAGE_POINT[1] + 2.0 * math.sin(angle))
         else:
             gx, gy = ASSEMBLY_POINTS[side]
-            # Spread people out around the meeting point (deterministic).
             angle = agent.id * 2.39996
             radius = 1.0 + (agent.id % 7) * 0.55
             goal = (gx + radius * math.cos(angle), gy + radius * math.sin(angle))
         agent.outside_goal = goal
-        # Walk around the building, never through it.
         agent.outside_route = outside_route(self.environment,
                                             agent.outside_pos, goal)[1:]
 
     def _update_outside(self, dt):
-        # Earthquake / aftershock: everyone outside crouches where they are.
         outside_shaking = hasattr(self.hazard, "ground_level") and \
             self.hazard.ground_level()[0] >= OUTSIDE_COVER_G
         for a in self.agents:
@@ -906,7 +827,7 @@ class Simulation:
                 who = "the rescue team" if self.scenario == "Earthquake" else "firefighters"
                 self.event_log.append(f"{t} Occupant {agent.id} rescued by {who}")
             elif agent.incapacitated and not incapacitated:
-                if agent.immobile_cause != "struck":      # already logged when hit
+                if agent.immobile_cause != "struck":     
                     cause = "fell and cannot move" if agent.immobile_cause == "fall" \
                         else "collapsed from smoke"
                     self.event_log.append(f"{t} Occupant {agent.id} {cause}")
@@ -937,7 +858,6 @@ class Simulation:
                     "(through windows / floor openings)")
             self._fire_floors_logged = set(reached)
         if self.brigade is not None:
-            # Incident-command messages (dispatch, size-up, tactics, search).
             for text in self.brigade.pop_events():
                 self.event_log.append(f"{self.elapsed:6.1f}s {text}")
         if self.ems is not None:
@@ -946,9 +866,6 @@ class Simulation:
         if len(self.event_log) > 200:
             del self.event_log[:-200]
 
-    # -------------------------------------------------
-    # COUNTS
-    # -------------------------------------------------
 
     @property
     def evacuated(self):
@@ -1018,9 +935,6 @@ class Simulation:
             for a in self.agents
         )
 
-    # -------------------------------------------------
-    # PERFORMANCE INDICATORS
-    # -------------------------------------------------
 
     @property
     def average_density(self):
@@ -1033,7 +947,6 @@ class Simulation:
                 counts[agent.cell] = counts.get(agent.cell, 0) + 1
         return max(counts.values(), default=0)
 
-    # Area of the 3 x 3 cell window used for crowd density (m^2).
     DENSITY_WINDOW_AREA = 9 * 0.25
 
     def _area_density(self, occupancy):

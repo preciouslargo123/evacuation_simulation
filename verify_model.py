@@ -1,12 +1,3 @@
-"""Automated verification checks for the evacuation simulation.
-
-Each check tests an implemented rule, not a desired outcome. Because the
-model includes injuries and casualties, a run is NOT required to
-evacuate everyone.
-
-Run from the project folder:
-    python verify_model.py
-"""
 import math
 
 import numpy as np
@@ -48,7 +39,6 @@ def check_rules(sim, max_time):
     for _ in range(int(max_time / DT)):
         sim.update(DT)
 
-        # Conservation: every occupant is in exactly one outcome group.
         assert sim.evacuated + sim.casualties + sim.remaining == len(sim.agents)
 
         for a in sim.agents:
@@ -75,13 +65,11 @@ def check_rules(sim, max_time):
                         f"Occupant {a.id} changed floor off the stairs {old} -> {new}"
             previous[a.id] = new
 
-        # Crawling only happens in thick smoke.
         for a in sim.agents:
             if a.crawling and not a.evacuated:
                 assert a.local_smoke >= CRAWL_SMOKE_LEVEL, f"Occupant {a.id} crawling without smoke"
 
-        # Outside: paramedics and support crews never walk through the
-        # building; bystanders never stand inside the safety cordon.
+
         W, H = env.width, env.height
 
         def in_footprint(pos):
@@ -96,7 +84,6 @@ def check_rules(sim, max_time):
             if p.state == "watching":
                 assert not sim.city.inside_cordon(p.pos), "Bystander inside the cordon"
 
-        # Firefighters follow the same movement rules inside the building.
         if sim.brigade is not None:
             for ff in sim.brigade.firefighters:
                 if not ff.inside:
@@ -113,11 +100,9 @@ def check_rules(sim, max_time):
             assert sim.elapsed >= sim.brigade.arrival_time or not sim.brigade.firefighters, \
                 "Firefighters deployed before the trucks arrived"
 
-        # Hazard rules.
         for cell in hazard.fire:
             assert cell not in env.walls, f"Fire inside a wall at {cell}"
-            # Fire may only reach another floor through the vertical-spread
-            # rule (windows / floor openings), never by plain neighbour spread.
+            
             if cell[0] != origin_floor:
                 assert hazard.vertical_spread_time is not None and \
                     cell[0] in hazard.floors_reached, \
@@ -129,7 +114,6 @@ def check_rules(sim, max_time):
         if sim.finished:
             break
 
-    # Health states are consistent with the dose thresholds.
     for a in sim.agents:
         if a.casualty:
             assert a.incapacitated and a.injured
@@ -140,7 +124,6 @@ def check_rules(sim, max_time):
         if a.evacuated:
             assert a.evacuation_time is not None
 
-    # Furniture states are consistent with health.
     for cell, state in env.furniture_state.items():
         assert state in ("intact", "damaged", "burning", "destroyed", "toppled")
         if state == "destroyed":
@@ -212,11 +195,9 @@ def check_parameter_effects():
     assert m["mean_exposure"] == 0.0 and m["casualties"] == 0, \
         "A drill must produce no exposure"
 
-    # Firefighters must reduce the fire compared with no brigade.
     def lobby(**overrides):
         sim = Simulation(settings=build_settings("Fire - Lobby (Ground floor)",
                                                  agent_count=20, **overrides), seed=5)
-        # Keep running after the evacuation phase so the brigade can work.
         sim.run_after_finish = True
         sim.running = True
         for _ in range(int(420 / DT)):
@@ -225,8 +206,7 @@ def check_parameter_effects():
     with_brigade = lobby(response_time=60.0)
     b = with_brigade.brigade
     assert len(b.searched) == len(b.search_points), "Building search did not finish"
-    # EMS: every patient is triaged and treated, and only RED/YELLOW
-    # patients are sent to hospital.
+
     patients = [a for a in with_brigade.agents if a.patient]
     assert all(a.treated_time is not None for a in patients), "Untreated patient left"
     assert all(a.triage in ("RED", "YELLOW") for a in patients if a.hospital), \
@@ -238,8 +218,7 @@ def check_parameter_effects():
     assert len(with_brigade.hazard.burnt) + len(with_brigade.hazard.fire) <= \
         len(without.hazard.burnt) + len(without.hazard.fire), \
         "Firefighting should not increase the burned area"
-    # Vertical spread depends on severity: with no brigade, a low-severity
-    # ground-floor fire stays on its floor, a severe one climbs the building.
+    
     def floors(intensity):
         sim = Simulation(settings=build_settings(
             "Fire - Cafeteria (Ground floor)", agent_count=10, firefighters=0,
@@ -253,9 +232,6 @@ def check_parameter_effects():
     assert low == 1, f"Low-severity fire left its floor ({low} floors)"
     assert severe > low, "Severe fire should spread to more floors than a low one"
 
-    # Crew roles: the work is divided. In a run with people inside, the
-    # search crew does the rescues and the hose crew does most of the
-    # firefighting; the city background never changes the results.
     sim = lobby(response_time=60.0)
     ffs = sim.brigade.firefighters
     roles = {ff.role for ff in ffs}
@@ -270,7 +246,7 @@ def check_parameter_effects():
     quiet = Simulation(settings=build_settings("Fire - Lobby (Ground floor)",
                                                agent_count=20, response_time=60.0),
                        seed=7)
-    quiet.city.update = lambda dt: None       # no traffic, no bystanders
+    quiet.city.update = lambda dt: None        
     quiet.running = True
     quiet.run_after_finish = True
     busy = Simulation(settings=build_settings("Fire - Lobby (Ground floor)",
@@ -287,8 +263,6 @@ def check_parameter_effects():
     assert mq == mb, "City background changed the simulation results"
     assert busy.city.peak_bystanders > 0, "No bystanders gathered"
 
-    # Fire wardens shorten the evacuation; people going to the (out of
-    # service) lifts lengthen it; wardens cut the time lost at the lifts.
     def drill(**kw):
         avg, lost = [], []
         for seed in range(5):
@@ -308,7 +282,6 @@ def check_parameter_effects():
     assert lifts > no_w, "Going to the lifts first should lengthen the evacuation"
     assert lost_w < lost_no_w, "Wardens should reduce the time lost waiting at the lifts"
 
-    # Sprinklers limit the fire.
     def burnt(spr):
         sim = Simulation(settings=build_settings("Fire - Cafeteria (Ground floor)", agent_count=10,
                                                  firefighters=0, ambulances=0, sprinklers=spr), seed=3)
@@ -321,7 +294,6 @@ def check_parameter_effects():
     with_spr, activations = burnt(1)
     assert activations >= 1 and with_spr < without, "Sprinklers should activate and limit the fire"
 
-    # The aerial ladder rescues people cut off on the upper floors.
     sim = Simulation(settings=build_settings("Ladder Rescue - Stairs Cut Off"), seed=1000)
     sim.running = True
     sim.run_after_finish = True
@@ -336,9 +308,6 @@ def check_parameter_effects():
     assert sim.brigade.ladder.rescues >= 1, "Ladder should rescue someone in the ladder preset"
     assert floors and min(floors) >= 1, "Ladder rescues must come from the upper floors"
 
-    # Shelter in place: people cut off by fire shelter behind a closed door
-    # (which the fire cannot pass while it holds), call for help, and are
-    # rescued alive by the firefighters.
     saved = total = 0
     for seed in (1000, 1001, 1002):
         sim = Simulation(settings=build_settings("Trapped in Kitchenette - Shelter & Rescue"), seed=seed)
@@ -361,8 +330,6 @@ def check_parameter_effects():
         total += len(trapped)
     assert saved >= 0.75 * total, f"Most sheltering people should be rescued alive ({saved}/{total})"
 
-    # Random fire location and people starting behind the fire: valid,
-    # reproducible with the same seed, and different between seeds.
     from simulation.scenarios import resolve_origin
     origins, starts = set(), []
     for seed in range(12):
@@ -382,11 +349,9 @@ def check_parameter_effects():
     assert len(origins) >= 6, "Random fire should start in different places"
     assert len(set(starts)) >= 2, "The number of people behind the fire should vary"
 
-    # Response order: at a fire the first fire truck arrives before the
-    # first ambulance (checked over many seeds and every preset).
     for name in PRESETS:
         if PRESETS[name]["settings"].get("hazard") == "Earthquake":
-            continue        # earthquake: services come only when called (checked separately)
+            continue        
         for seed in range(20):
             sim = Simulation(settings=build_settings(name), seed=seed)
             if sim.brigade is not None and sim.ems is not None and \
@@ -425,14 +390,13 @@ def check_lifts():
             if lifts.mode != "normal":
                 for car in lifts.cars:
                     if lifts.mode == "firefighter" and car is lifts.ff_car:
-                        continue          # firefighters drive this car with their key (Phase II)
+                        continue         
                     if car.target is not None and not car.stuck:
                         assert car.target == lifts.recall_floor, "Recall must go non-stop to the recall floor"
         assert seen_recall, "Lifts never went into fire recall"
         rode_total += sum(1 for a in sim.agents if a.rode_lift)
     assert rode_total > 0, "Nobody rode a working lift before the recall"
 
-    # Shunt trip: when fire reaches the shaft the cars stop where they are.
     sim = Simulation(settings=build_settings("Fire - Open Workspace (2nd floor)", elevator_users=0.3), seed=7)
     sim.running = True
     while sim.elapsed < 200 and sim.lifts.mode != "power cut":
@@ -449,7 +413,6 @@ def check_new_behaviours():
     lift (Phase II) and leaving the deceased in place."""
     from simulation.agents import GROUP_MAX_WAIT, DARK_SPEED_FACTOR
 
-    # ---- Groups --------------------------------------------------------
     sim = Simulation(settings=build_settings(DEFAULT_PRESET, groups=0.4), seed=5)
     assert sim.groups, "No groups formed"
     for g in sim.groups:
@@ -464,7 +427,6 @@ def check_new_behaviours():
     for a in sim.agents:
         assert a.group_wait <= GROUP_MAX_WAIT + 0.5, "Waited longer than the limit for the group"
 
-    # ---- Counterflow and darkness: speed rules ---------------------------
     sim = Simulation(settings=build_settings(DEFAULT_PRESET), seed=2)
     env = sim.environment
     a = sim.agents[0]
@@ -479,7 +441,6 @@ def check_new_behaviours():
     assert abs(a._effective_speed(env, 0) - base * DARK_SPEED_FACTOR) < 1e-9, "Darkness factor not applied"
     env.power_out = False
 
-    # ---- Evacuation chairs ---------------------------------------------------
     chairs = 0
     for seed in (1, 2, 3, 4):
         sim = Simulation(settings=build_settings("Wheelchair Users - Evacuation Chairs"), seed=seed)
@@ -496,7 +457,6 @@ def check_new_behaviours():
                 assert p.evacuated, "A wheelchair user was left inside"
     assert chairs > 0, "Wardens never used an evacuation chair"
 
-    # ---- Power failure -------------------------------------------------------
     sim = Simulation(settings=build_settings("Night Power Failure"), seed=3)
     sim.running = True
     t_fail = sim.power_fail_time
@@ -506,7 +466,6 @@ def check_new_behaviours():
         assert sim.environment.power_out == (sim.elapsed >= t_fail), "Power went out at the wrong time"
     assert sim.lifts.mode == "power cut" and not sim.lifts.power, "Lifts must stop in a power failure"
 
-    # ---- Firefighter lift (Phase II) ------------------------------------------
     trips = 0
     for seed in (5, 8):
         sim = Simulation(settings=build_settings("Firefighter Lift - West Stair Out of Use"), seed=seed)
@@ -526,7 +485,6 @@ def check_new_behaviours():
         off.update(DT)
     assert off.lifts.ff_trips == 0, "Firefighter lift used although switched off"
 
-    # ---- Leave the deceased in place -------------------------------------------
     for leave in (0, 1):
         sim = Simulation(settings=build_settings("Severe Fire - Cafeteria (spreads upward)",
                                                  hazard_intensity=2.5, smoke_amount=2.0,
@@ -551,7 +509,6 @@ def check_fire_physics():
     from hazards.fire import FLASHOVER_TEMP, AMBIENT_TEMP, WALL_HK, HRR_PER_CELL
     from simulation.agents import heat_fed_rate
 
-    # Heat dose: about 4.3 min to incapacitation at 120 C, none below 40 C.
     assert abs(1.0 / (heat_fed_rate(120.0) * 60.0) - 5e7 * 120.0 ** -3.4) < 1e-9
     assert heat_fed_rate(30.0) == 0.0 and heat_fed_rate(300.0) > heat_fed_rate(150.0)
 
@@ -559,7 +516,6 @@ def check_fire_physics():
     h = sim.hazard
     k = next(i for i, z in enumerate(h.zones) if z["name"] == "Cafeteria")
     z = h.zones[k]
-    # MQH formula as published, and agreement with Thomas's flashover estimate.
     q = 1000.0
     expected = 6.85 * (q * q / (z["vent"] * WALL_HK * z["surface"])) ** (1 / 3)
     assert abs(h.mqh_rise(k, q) - expected) < 1e-9
@@ -567,7 +523,6 @@ def check_fire_physics():
     thomas = 7.8 * z["surface"] + 378.0 * z["vent"]
     assert thomas / 3 < q_fo < thomas * 3, f"Flashover HRR {q_fo:.0f} kW far from Thomas {thomas:.0f} kW"
 
-    # Flashover: the whole room is involved soon after.
     sim.running = True
     t_fo = None
     while sim.elapsed < 200:
@@ -581,7 +536,6 @@ def check_fire_physics():
     involved = (h.burning | h.burnt_mask)[cells].mean()
     assert involved > 0.8, f"Only {involved:.0%} of the room involved 30 s after flashover"
 
-    # Sprinklers keep the same fire below flashover (in most runs: 92 % reliable).
     kept = 0
     for seed in (1, 2, 3):
         sp = Simulation(settings=build_settings("Sprinklers - Cafeteria Fire"), seed=seed)
@@ -591,7 +545,6 @@ def check_fire_physics():
         kept += not sp.hazard.flashed.any()
     assert kept >= 2, "Sprinklers should usually prevent flashover"
 
-    # ASET / RSET bookkeeping.
     for row in sim.aset_rset():
         if row["aset"] is not None and row["rset"] is not None:
             assert abs(row["margin"] - (row["aset"] - row["rset"])) < 0.11
@@ -605,7 +558,6 @@ def check_fire_features_2():
     from simulation.agents import layer_interface, visibility_m, BELOW_LAYER_SHARE
     from simulation import responders as R
 
-    # Smoke layer and visibility formulas.
     assert layer_interface(0.0) == 3.0 and layer_interface(0.6) == 0.0 and layer_interface(0.3) == 1.5
     assert abs(visibility_m(0.4) - 10.0) < 1e-9, "Jin: V = 8 / (2 x 0.4) = 10 m"
     sim = Simulation(settings=build_settings(DEFAULT_PRESET), seed=2)
@@ -617,7 +569,6 @@ def check_fire_features_2():
     a.crawling = True
     assert abs(a._breathing() - BELOW_LAYER_SHARE) < 1e-9, "Crawling keeps the head below the layer"
 
-    # Propped stair doors let more smoke into the stairs.
     stair = []
     for share in (0.0, 1.0):
         sim = Simulation(settings=build_settings("Fire - Pantry (3rd floor)", doors_propped=share), seed=3)
@@ -628,7 +579,6 @@ def check_fire_features_2():
         stair.append(float(sim.hazard.smoke_field[sim.hazard.stair_core].mean()))
     assert stair[1] > stair[0] * 1.5, f"Propped doors should fill the stairs with smoke {stair}"
 
-    # Flashover breaks the windows; water only after the pump is running.
     sim = Simulation(settings=build_settings("Fire - Cafeteria (Ground floor)"), seed=3)
     sim.run_after_finish = True
     sim.running = True
@@ -648,7 +598,6 @@ def check_fire_features_2():
     sim.hazard.zone_q[k] = 4 * R.HOSE_CAPACITY_KW
     assert abs(ff._capacity(sim.hazard, cell, R.HOSE_CAPACITY_KW) - 0.25) < 1e-9
 
-    # Wardens per floor, sweeps shared out, absence.
     sim = Simulation(settings=build_settings(DEFAULT_PRESET, fire_wardens=2), seed=4)
     for f in range(sim.environment.floors):
         ws = [x for x in sim.agents if x.warden and x.cell[0] == f]
@@ -661,7 +610,6 @@ def check_fire_features_2():
     away = Simulation(settings=build_settings(DEFAULT_PRESET, warden_absence=1.0), seed=4)
     assert not any(x.warden for x in away.agents) and len(away.absent_wardens) == 3
 
-    # Visitors head for the main entrance they know.
     sim = Simulation(settings=build_settings("Fire - Pantry (3rd floor)", visitors=0.3, fire_wardens=0), seed=5)
     vis = [x for x in sim.agents if x.visitor]
     assert vis and not any(x.warden for x in vis)
@@ -671,7 +619,6 @@ def check_fire_features_2():
     west = sum(1 for x in vis if x.evacuated and x.exit_choice == "West")
     assert west >= 0.7 * len(vis), f"Visitors should mostly use the entrance they know ({west}/{len(vis)})"
 
-    # Time of day.
     lunch = Simulation(settings=build_settings(DEFAULT_PRESET, time_of_day=1), seed=6)
     x0, y0, x1, y1 = lunch.environment.rooms[(0, "Cafeteria")]
     in_cafe = sum(1 for x in lunch.agents if x.cell[0] == 0 and x0 <= x.cell[1] <= x1 and y0 <= x.cell[2] <= y1)
@@ -685,7 +632,6 @@ def check_sprinklers():
     overwhelmed by a severe fire."""
     from hazards.fire import alpert_ceiling_jet, SPRINKLER_RTI, SPRINKLER_LINK_TEMP
 
-    # Alpert as published (H = 3 m, Q = 1000 kW).
     dT, u = alpert_ceiling_jet(1000.0, 3.0, 0.3)
     assert abs(dT - 16.9 * 1000 ** (2 / 3) / 3 ** (5 / 3)) < 1e-9
     assert abs(u - 0.96 * (1000 / 3) ** (1 / 3)) < 1e-9
@@ -695,7 +641,6 @@ def check_sprinklers():
     far, _ = alpert_ceiling_jet(1000.0, 3.0, 5.0)
     assert far < dT, "The ceiling jet cools with distance"
 
-    # The heads nearest the fire open first.
     sim = Simulation(settings=build_settings("Sprinklers - Cafeteria Fire"), seed=2)
     h = sim.hazard
     origin = np.argwhere(h.burning)[0]
@@ -709,8 +654,7 @@ def check_sprinklers():
     assert d[first].min() <= np.sort(d[same_floor])[2], "A far head opened before the near ones"
     assert h.head_link[first].min() >= SPRINKLER_LINK_TEMP
 
-    # A normal fire is controlled; a severe one burns far more and is
-    # sometimes overwhelmed (spreads past the sprinklers / flashes over).
+    
     def run(strength, seed):
         sp = Simulation(settings=build_settings("Sprinklers - Cafeteria Fire", hazard_intensity=strength),
                         seed=seed)
@@ -739,7 +683,6 @@ def check_earthquake():
                                     damage_probabilities, hazus_ignition_rate, NS_MEDIANS,
                                     QUAKE_START)
 
-    # Worden et al. (2012) inverse, ASCE 7 amplification, HAZUS curves.
     assert abs(pga_from_mmi(7.0) - 10 ** ((7.0 + 1.60) / 3.70) / 981.0) < 1e-12
     assert abs(pga_from_mmi(4.0) - 10 ** ((4.0 - 1.78) / 1.55) / 981.0) < 1e-12
     assert 0.18 < pga_from_peis(7) < 0.26, "PEIS VII should be about 0.2 g"
@@ -775,7 +718,6 @@ def check_earthquake():
                 break
         return sim, moved_while_covering, left_early
 
-    # Drop, cover, hold: everyone takes cover, nobody moves or leaves while it shakes.
     sim, moved, early = run("Earthquake - PEIS VIII (Very destructive)", 2)
     assert not moved, "Someone walked while taking cover"
     assert not early, "Someone left before the shaking stopped"
@@ -783,14 +725,12 @@ def check_earthquake():
     assert all(c.floor is not None or c.stuck for c in sim.lifts.cars), "Lift left between floors"
     assert not any(a.rode_lift for a in sim.agents), "Someone rode a lift after the earthquake"
 
-    # Damage grows with intensity (same seeds).
     fallen = {}
     for peis in (6, 7, 8):
         fallen[peis] = sum(len(run("Earthquake - PEIS VII (Destructive)", s, until=60,
                                    eq_peis=peis)[0].hazard.landed) for s in (1, 2, 3))
     assert fallen[6] < fallen[7] < fallen[8], f"Damage should grow with intensity {fallen}"
 
-    # Taking cover protects; not taking cover gets people out sooner but hurts more.
     covered = [run("Earthquake - PEIS VIII (Very destructive)", s)[0] for s in (1, 2, 3, 4)]
     nocover = [run("Earthquake - Nobody Takes Cover", s)[0] for s in (1, 2, 3, 4)]
     inj_c = sum(m.metrics()["injured"] + m.metrics()["casualties"] for m in covered)
@@ -800,23 +740,18 @@ def check_earthquake():
     avg_n = sum(m.metrics()["average_evacuation_time"] for m in nocover)
     assert avg_n < avg_c, "People who do not take cover set off earlier"
 
-    # Dispatch only on a report, never before the shaking stops; without a
-    # fire it is a search & rescue team.
     for sim in covered:
         b = sim.brigade
         assert b.dispatched and b.dispatch_reason, "Nobody called for help"
         assert b.alarm_time >= sim.hazard.shake_end, "Dispatched before the shaking stopped"
         assert b.rescue_only == (not sim.hazard.ignited), "Wrong kind of response"
-    # Trapped under debris: someone is trapped in strong shaking, and gets freed.
     trapped = sum(m.metrics()["pinned_under_debris"] for m in covered)
     assert trapped > 0, "Nobody was ever trapped under debris at PEIS VIII"
-    # Self-help: occupants free colleagues and force doors / clear debris
-    # themselves before (or without) the rescue team.
+    
     self_help = sum(m.metrics()["freed_by_occupants"] + m.metrics()["obstructions_cleared_by_occupants"]
                     for m in covered)
     assert self_help > 0, "Occupants never helped themselves or each other"
 
-    # Rescue: nobody alive is left inside; jammed doors get forced.
     forced = 0
     for sim in covered:
         left = [a.id for a in sim.agents if not a.evacuated and not a.casualty]
@@ -824,14 +759,12 @@ def check_earthquake():
         forced += sim.metrics()["obstructions_cleared"]
     assert forced > 0, "Rescuers never forced a door or cleared debris"
 
-    # Fire following the earthquake.
     sim = run("Earthquake + Fire (gas leak)", 3, until=200)[0]
     assert sim.hazard.ignited and sim.hazard.ignition_time > sim.hazard.shake_end
     assert not sim.brigade.rescue_only, "A fire must bring fire engines"
     sim = run("Earthquake - PEIS VIII (Very destructive)", 3, until=200, eq_fire=0)[0]
     assert not sim.hazard.ignited and not sim.hazard.fire
 
-    # Reproducible.
     a = run("Earthquake - PEIS VIII (Very destructive)", 5, until=150)[0].metrics()
     b = run("Earthquake - PEIS VIII (Very destructive)", 5, until=150)[0].metrics()
     assert a == b, "Same seed must give the same earthquake run"

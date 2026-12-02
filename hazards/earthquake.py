@@ -1,70 +1,3 @@
-"""
-Earthquake hazard: ground shaking, non-structural damage, aftershocks,
-power loss and fire following the earthquake.
-
-The class extends FireHazard so that smoke, fire spread, sprinklers and
-firefighting keep working unchanged: the fire part simply stays dormant
-(nothing burning) unless the earthquake ignites a fire.
-
-MODEL (published relations marked [P], modelling assumptions [A])
----------------------------------------------------------------------
-Shaking strength
-  * Input: PHIVOLCS Earthquake Intensity Scale (PEIS) V-IX at the site.
-  * PEIS -> Modified Mercalli (MMI): PHIVOLCS equivalence table [P]
-    (I-VII equal; VIII ~ MMI VIII-IX; IX ~ MMI X-XI, capped at X here,
-    the top of the conversion's data range).
-  * MMI -> peak ground acceleration (PGA): inverse of Worden et al. (2012),
-    the conversion used by USGS ShakeMap [P]:
-        MMI = 1.78 + 1.55 log10(PGA)  for MMI <= 4.22
-        MMI = -1.60 + 3.70 log10(PGA) above            (PGA in cm/s^2)
-  * Peak floor acceleration (PFA) = PGA x (1 + 2 z/h), z = height of the
-    floor slab, h = roof height - the amplification term of ASCE 7-16
-    Eq. 13.3-1 for non-structural components [P]. Upper floors shake more,
-    matching PEIS VII "people find it difficult to stand in upper floors".
-  * Time history: envelope rising over 2 s, strong phase for 70 % of the
-    duration, then decaying [A]. Duration is a setting (default 25 s).
-
-What breaks inside (per room, every shock)
-  * Acceleration-sensitive non-structural damage (ceilings, light fixtures,
-    equipment, contents): HAZUS lognormal fragility, Moderate-Code concrete
-    frame (C1L, Table 5-32) [P]: medians 0.25 / 0.50 / 1.00 / 2.00 g for
-    slight / moderate / extensive / complete, beta 0.66.
-  * Damage-state descriptions (HAZUS 5.3.3.2) [P] turned into falling
-    objects [A]: slight = a few ceiling tiles; moderate = more tiles, some
-    light fixtures; extensive = ceiling partly down, fixtures, heavy pieces;
-    complete = many fixtures and heavy pieces. Share of floor cells hit and
-    share of heavy debris that blocks the way are assumptions (FALL_SHARE,
-    HEAVY_SHARE, BLOCK_SHARE).
-  * Tall unanchored furniture (bookshelves, cabinets) topples with a
-    lognormal probability, median PFA 0.5 g, beta 0.6 [A] (PEIS VII: "heavy
-    objects and furniture overturn or topple" [P]).
-  * Door frames distort at extensive/complete damage: room doors may jam
-    (JAM_MEDIAN_G, JAM_BETA, JAM_MAX) at random times during the shaking [A].
-    Occupants try to force a jammed door themselves first.
-  * PEIS IX only: a stair flight may be damaged and impassable
-    (STAIR_DAMAGE_PROBABILITY) [A] (stair failures were seen in the 2011
-    Christchurch earthquake).
-
-Aftershocks
-  * Largest aftershock about 1.2 magnitude units below the mainshock
-    (Bath's law) [P], felt here about one PEIS level lower [A].
-  * Times drawn from the modified Omori (Utsu) law, n(t) ~ 1/(c + t)^p,
-    p = 1.1, c = 30 s [P form, A values].
-
-Utilities
-  * Lifts: seismic switch stops the cars at the next floor, doors open,
-    out of service (ASME A17.1 seismic operation) [P practice].
-  * Building power lost with probability Phi(ln(PGA/0.20)/0.6) during the
-    strong shaking [A].
-
-Fire following the earthquake (setting eq_fire)
-  * 0 = never; 1 = HAZUS ignition rate [P]: ignitions per million sq ft
-    of floor area = -0.025 + 0.59 PGA - 0.29 PGA^2 (PGA in g), so the chance
-    for this building = 1 - exp(-rate x floor area); 2 = a fire always
-    breaks out (gas leak or damaged wiring) [scenario].
-  * Ignition 5-90 s after the shaking stops [A], in the pantry, server room
-    or cafeteria kitchen.
-"""
 import math
 import random
 
@@ -72,43 +5,28 @@ import numpy as np
 
 from .fire import FireHazard
 
-# ---------------------------------------------------------------------
-# PARAMETERS
-# ---------------------------------------------------------------------
 PEIS_NAMES = {5: "Strong", 6: "Very strong", 7: "Destructive",
               8: "Very destructive", 9: "Devastating"}
 PEIS_TO_MMI = {5: 5.0, 6: 6.0, 7: 7.0, 8: 8.5, 9: 10.0}
 
-QUAKE_START = 3.0               # s: the run opens with a few calm seconds
-# Earthquake alarm (as in PHIVOLCS / NSED drills: one signal for the
-# earthquake - drop, cover and hold - and another to evacuate once the
-# shaking stops) [A]. Without early warning, the building alarm / PA sounds
-# shortly after strong shaking is felt. With an earthquake early warning
-# (phone alert / building receiver) it sounds a few seconds BEFORE the
-# strong shaking arrives - lead times of a few seconds are typical near the
-# epicentre [A].
-ALARM_DETECT_DELAY = 1.0        # s after the shaking starts
-WARNING_AT = 2.0                # s: when an early warning arrives
-EEW_LEAD = (3.0, 10.0)          # s of warning before the shaking
-RAMP_TIME = 2.0                 # s to reach the strong phase
-STRONG_SHARE = 0.70             # share of the duration at full strength
-FELT_G = 0.02                   # g: shaking people notice
-SEISMIC_SWITCH_G = 0.05         # g: lift seismic switch trips
+QUAKE_START = 3.0               
+ALARM_DETECT_DELAY = 1.0        
+WARNING_AT = 2.0                
+EEW_LEAD = (3.0, 10.0)          
+RAMP_TIME = 2.0                 
+STRONG_SHARE = 0.70             
+FELT_G = 0.02                   
+SEISMIC_SWITCH_G = 0.05         
 
-# HAZUS acceleration-sensitive non-structural fragility (Moderate-Code C1L)
 NS_MEDIANS = (0.25, 0.50, 1.00, 2.00)
 NS_BETA = 0.66
 DS_NAMES = ("none", "slight", "moderate", "extensive", "complete")
 
-# Falling objects per damage state (index = damage state 0..4) [A]
-FALL_SHARE = (0.0, 0.03, 0.08, 0.16, 0.28)     # share of a room's floor cells hit
-FIXTURE_SHARE = (0.0, 0.0, 0.30, 0.35, 0.35)   # of the falls: light fixtures
-HEAVY_SHARE = (0.0, 0.0, 0.0, 0.25, 0.45)      # of the falls: heavy pieces
-BLOCK_SHARE = 0.55                             # heavy pieces that block a cell
-# Door jamming (drift-sensitive: frames distort) [A]: every room door has its
-# own chance, rising smoothly with the floor acceleration (lognormal curve),
-# times its own stiffness (some frames bind more easily). Each jam happens at
-# a random moment during the shaking; aftershocks can jam more doors.
+FALL_SHARE = (0.0, 0.03, 0.08, 0.16, 0.28)     
+FIXTURE_SHARE = (0.0, 0.0, 0.30, 0.35, 0.35)   
+HEAVY_SHARE = (0.0, 0.0, 0.0, 0.25, 0.45)      
+BLOCK_SHARE = 0.55                             
+
 JAM_MEDIAN_G = 0.90
 JAM_BETA = 0.60
 JAM_MAX = 0.60
@@ -125,61 +43,43 @@ POWER_MEDIAN_G = 0.20
 POWER_BETA = 0.60
 
 OMORI_P = 1.1
-OMORI_C = 30.0                  # s
+OMORI_C = 30.0                  
 AFTERSHOCK_DURATION = (6.0, 12.0)
-AFTERSHOCK_WINDOW = (45.0, 420.0)  # s after the mainshock ends
+AFTERSHOCK_WINDOW = (45.0, 420.0)  
 
-IGNITION_DELAY = (5.0, 90.0)    # s after the shaking stops
+IGNITION_DELAY = (5.0, 90.0)    
 SQFT_PER_M2 = 10.7639
 
-# Debris on the floor: speed factor and route cost
 SPEED_TILES = 0.85
 SPEED_RUBBLE = 0.45
 COST_RUBBLE = 4.0
 
-# Emergency response after an earthquake [A]: services are only sent when a
-# report comes in (fire, trapped / missing / dead people, or injured people
-# for an ambulance), and they take longer because the whole city is calling
-# and roads may be damaged.
 QUAKE_RESPONSE_FACTOR = 1.5
-REPORT_DELAY = (20.0, 90.0)       # s until someone trapped under debris is reported
-MISSING_AFTER = 120.0             # s after the shaking: still inside -> reported missing
+REPORT_DELAY = (20.0, 90.0)       
+MISSING_AFTER = 120.0            
 
-# Self-help by occupants [A]. After the 1995 Kobe earthquake most people who
-# were rescued were rescued by the people around them, not by emergency
-# services. Occupants therefore try first: force a jammed door, shift
-# debris, lift debris off a trapped colleague. Bare hands are slower than
-# rescue tools, and some jobs are beyond them (then they call for help).
-CIVILIAN_DOOR_TIME = (30.0, 90.0)     # s of work to force a jammed door
-CIVILIAN_DEBRIS_TIME = (20.0, 60.0)   # s to shift a blocking pile
-CIVILIAN_FREE_TIME = (40.0, 120.0)    # s to lift debris off someone
-DOOR_TOO_STUCK = 0.35                 # doors bare hands cannot open
-DEBRIS_TOO_HEAVY = 0.35               # piles too heavy to move by hand
-PIN_TOO_HEAVY = 0.40                  # people too badly pinned to free by hand
-CIVILIAN_GIVE_UP = 60.0               # s of bare-hand trying before escalating
-# When bare hands are not enough they escalate: break the door panel with a
-# fire extinguisher or a chair, break debris up and move it piece by piece,
-# lever debris off a colleague with a desk leg. Only if that fails too do
-# they wait for the rescue team [A].
+CIVILIAN_DOOR_TIME = (30.0, 90.0)     
+CIVILIAN_DEBRIS_TIME = (20.0, 60.0)   
+CIVILIAN_FREE_TIME = (40.0, 120.0)    
+DOOR_TOO_STUCK = 0.35                 
+DEBRIS_TOO_HEAVY = 0.35               
+PIN_TOO_HEAVY = 0.40                  
+CIVILIAN_GIVE_UP = 60.0              
+
 TOOL_DOOR_TIME = (60.0, 150.0)
 TOOL_DEBRIS_TIME = (60.0, 150.0)
 TOOL_FREE_TIME = (60.0, 150.0)
-TOOL_FAILS = 0.15                     # jobs still beyond them
+TOOL_FAILS = 0.15                     
 TOOL_GIVE_UP = 90.0
-HELP_SHARE = 0.75                     # able people nearby who help (wardens always)
-HELP_RADIUS = 16                      # cells (same floor)
-MAX_HELPERS = 2                       # per trapped person
-FIRST_AID_TIME = 30.0                 # s with a badly hurt colleague before going for help
+HELP_SHARE = 0.75                     
+HELP_RADIUS = 16                      
+MAX_HELPERS = 2                       
+FIRST_AID_TIME = 30.0                 
 
-# Rescue work (used by the responders)
-FORCE_DOOR_TIME = 20.0          # s to force a jammed door
-CLEAR_DEBRIS_TIME = 12.0        # s to clear a blocked cell
-EXTRICATE_TIME = 45.0           # s to free someone pinned under debris
+FORCE_DOOR_TIME = 20.0          
+CLEAR_DEBRIS_TIME = 12.0        
+EXTRICATE_TIME = 45.0          
 
-
-# ---------------------------------------------------------------------
-# PUBLISHED RELATIONS
-# ---------------------------------------------------------------------
 def _phi(x):
     """Standard normal cumulative distribution."""
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
@@ -218,8 +118,6 @@ def hazus_ignition_rate(pga):
 def lower_peis(peis, steps=1):
     return max(5, int(peis) - steps)
 
-
-# ---------------------------------------------------------------------
 class EarthquakeHazard(FireHazard):
     name = "Earthquake"
 
@@ -229,8 +127,6 @@ class EarthquakeHazard(FireHazard):
         super().__init__(environment, origin=ignition_cell, rng=rng,
                          spread_multiplier=spread_multiplier,
                          smoke_multiplier=smoke_multiplier, sprinklers=sprinklers)
-        # Own random numbers (derived from the fire seed): the earthquake
-        # draws never shift the shared stream used by the rest of the run.
         self.qrng = random.Random((self._fire_seed * 2654435761 + 977) & 0xFFFFFFFF)
         self.peis = int(peis)
         self.mmi = PEIS_TO_MMI[self.peis]
@@ -239,7 +135,6 @@ class EarthquakeHazard(FireHazard):
         self.floors = environment.floors
         self.amp = [floor_amplification(f, self.floors) for f in range(self.floors)]
 
-        # The fire part starts dormant: nothing burns until an ignition.
         self.burning[:] = False
         self.floors_reached = set()
         self.ignited = False
@@ -247,7 +142,6 @@ class EarthquakeHazard(FireHazard):
         self.ignition_time = None
         self.ignition_probability = 0.0
 
-        # Earthquake alarm / early warning.
         self.early_warning = bool(early_warning)
         if self.early_warning:
             self.warning_lead = self.qrng.uniform(*EEW_LEAD)
@@ -259,27 +153,25 @@ class EarthquakeHazard(FireHazard):
             self.alarm_time = QUAKE_START + ALARM_DETECT_DELAY
         self._alarm_logged = False
 
-        # Shocks: mainshock + aftershocks (start, duration, PGA, PEIS, label)
         self.shocks = [(self.quake_start, self.duration, self.pga, self.peis, "main")]
         self.shake_end = self.quake_start + self.duration
         if aftershocks:
             self._plan_aftershocks()
 
-        # Damage bookkeeping
         self.zone_ds = np.zeros(len(self.zones), dtype=int)
-        self.pending = []          # (time, cell, kind) still to come down, in time order
-        self.landed = []           # [f, x, y, kind, time] for the renderer/report
-        self.new_falls = []        # landed this step (engine applies injuries)
-        self.debris = {}           # cell -> "tiles" / "rubble" / "blocked"
-        self.jammed = set()        # door cells that will not open
+        self.pending = []          
+        self.landed = []           
+        self.new_falls = []        
+        self.debris = {}          
+        self.jammed = set()        
         self.jammed_rooms = []
-        self.jammed_total = 0      # doors that jammed (some may be forced later)
-        self.pending_jams = []     # (time, door, room, floor) still to happen
+        self.jammed_total = 0      
+        self.pending_jams = []     
         self._jam_planned = set()
         self.door_stiffness = {}
-        self.civ_tasks = {}        # cell -> [work needed, possible by hand, work done]
-        self.collapsed = set()     # stair cells destroyed (never passable)
-        self.toppled = []          # (from_cell, to_cell, kind)
+        self.civ_tasks = {}        
+        self.collapsed = set()     
+        self.toppled = []          
         self.power_cut_time = None
         self.lifts_stopped = False
         self.quake_events = []
@@ -298,9 +190,6 @@ class EarthquakeHazard(FireHazard):
         self.event = "Normal working day"
         self._export()
 
-    # -----------------------------------------------------------------
-    # PLANNING (done once, from the hazard's own random numbers)
-    # -----------------------------------------------------------------
     def _plan_aftershocks(self):
         """Felt aftershocks: count from the PEIS level, times from Omori."""
         rng = self.qrng
@@ -308,7 +197,6 @@ class EarthquakeHazard(FireHazard):
         lo, hi = AFTERSHOCK_WINDOW
 
         def omori_time():
-            # Inverse-CDF sample of 1/(c+t)^p on [lo, hi].
             a = (OMORI_C + lo) ** (1 - OMORI_P)
             b = (OMORI_C + hi) ** (1 - OMORI_P)
             u = rng.random()
@@ -316,7 +204,6 @@ class EarthquakeHazard(FireHazard):
 
         times = sorted(omori_time() for _ in range(n))
         for i, t in enumerate(times):
-            # Largest aftershock one PEIS level lower (Bath), others two.
             level = lower_peis(self.peis, 1 if i == 0 else 2)
             if level < 5:
                 continue
@@ -363,8 +250,7 @@ class EarthquakeHazard(FireHazard):
             new_ds[k] = ds
             old = int(self.zone_ds[k])
             if ds <= old:
-                continue                       # already damaged at least this much
-            # Only the extra damage falls now.
+                continue                       
             share = FALL_SHARE[ds] - FALL_SHARE[old]
             cells = [tuple(int(v) for v in c) for c in np.argwhere(self.zone == k)]
             cells = [c for c in cells if env.is_walkable(c)
@@ -374,22 +260,20 @@ class EarthquakeHazard(FireHazard):
             for c in cells[:n]:
                 r = rng.random()
                 if c in env.staircases:
-                    kind = "tiles"            # stairwells: few ceiling fittings
+                    kind = "tiles"            
                 elif r < HEAVY_SHARE[ds]:
                     kind = "heavy"
                 elif r < HEAVY_SHARE[ds] + FIXTURE_SHARE[ds]:
                     kind = "fixture"
                 else:
                     kind = "tiles"
-                # Most things come down in the strong phase.
                 t = start + RAMP_TIME + rng.random() ** 1.5 * (duration * STRONG_SHARE)
                 self.pending.append((min(t, end), c, kind))
             self.zone_ds[k] = ds
             if ds >= 2 and z["name"] != "corridor":
                 events.append(f"{z['name']}, floor {f + 1}: {DS_NAMES[ds]} damage to "
                               "ceilings and fittings")
-            # Room doors may jam when the frames distort: each door its own
-            # chance and its own moment during the shaking.
+    
             if z["name"] != "corridor":
                 base = _phi(math.log(max(pfa, 1e-6) / JAM_MEDIAN_G) / JAM_BETA) * JAM_MAX
                 for door in self._room_doors(k):
@@ -400,7 +284,7 @@ class EarthquakeHazard(FireHazard):
                         when = start + rng.uniform(RAMP_TIME, duration)
                         self.pending_jams.append((when, door, z["name"], f))
                         self._jam_planned.add(door)
-        # Tall furniture topples.
+
         for cell, kind in sorted(env.furniture.items()):
             if kind not in TALL_FURNITURE or cell in {t[0] for t in self.toppled}:
                 continue
@@ -416,7 +300,7 @@ class EarthquakeHazard(FireHazard):
                     t = start + RAMP_TIME + rng.random() * duration * STRONG_SHARE
                     self.pending.append((min(t, end), to, "shelf"))
                     self.toppled.append((cell, to, kind))
-        # Stair damage in the strongest shaking.
+
         if label == "main" and self.peis >= STAIR_DAMAGE_PEIS:
             for core in getattr(env, "stair_cores", []):
                 if rng.random() < STAIR_DAMAGE_PROBABILITY:
@@ -455,9 +339,6 @@ class EarthquakeHazard(FireHazard):
     def _core_name(core):
         return str(core.get("name", "Stair"))
 
-    # -----------------------------------------------------------------
-    # SHAKING
-    # -----------------------------------------------------------------
     @staticmethod
     def _envelope(t, start, duration):
         u = t - start
@@ -504,11 +385,7 @@ class EarthquakeHazard(FireHazard):
     def shaking(self):
         return self.quake_level >= FELT_G
 
-    # -----------------------------------------------------------------
-    # UPDATE
-    # -----------------------------------------------------------------
     def update(self, dt):
-        # Fire, smoke and sprinklers (idle until an ignition).
         super().update(dt)
         t = self.elapsed
         self.new_falls = []
@@ -516,7 +393,6 @@ class EarthquakeHazard(FireHazard):
         for f in range(self.floors):
             self.max_pfa[f] = max(self.max_pfa[f], level * self.amp[f])
 
-        # A shock begins: work out what it breaks.
         for s in self.shocks:
             start, dur, pga, peis, label = s
             if s not in self._shock_done and t >= start:
@@ -532,12 +408,10 @@ class EarthquakeHazard(FireHazard):
                         "drop, cover and hold again")
                 self.quake_events.extend(self._plan_damage(start, dur, pga, label))
 
-        # Things come down.
         while self.pending and self.pending[0][0] <= t:
             when, cell, kind = self.pending.pop(0)
             self._land(cell, kind, when)
 
-        # The earthquake alarm sounds.
         if not self._alarm_logged and t >= self.alarm_time:
             self._alarm_logged = True
             if self.early_warning:
@@ -548,7 +422,6 @@ class EarthquakeHazard(FireHazard):
                 self.quake_events.append("Earthquake alarm / PA: \"Earthquake! Drop, cover "
                                          "and hold!\"")
 
-        # Doors that bind now.
         self.pending_jams.sort(key=lambda e: e[0])
         while self.pending_jams and self.pending_jams[0][0] <= t:
             when, door, room, f = self.pending_jams.pop(0)
@@ -561,7 +434,6 @@ class EarthquakeHazard(FireHazard):
                 self.jammed_rooms.append((room, f))
             self.quake_events.append(f"Door of {room} (floor {f + 1}) jammed by the shaking")
 
-        # Shaking phase for the display.
         if shock is not None and level >= FELT_G:
             self.phase = "aftershock" if shock[4] == "aftershock" else "shaking"
             self.aftershock_now = shock if shock[4] == "aftershock" else None
@@ -577,7 +449,6 @@ class EarthquakeHazard(FireHazard):
             self.phase = "after"
             self.aftershock_now = None
 
-        # Lifts and power.
         if not self.lifts_stopped and level >= SEISMIC_SWITCH_G:
             self.lifts_stopped = True
         if self.ignition_time is not None and not self.ignited and t >= self.ignition_time:
@@ -604,7 +475,7 @@ class EarthquakeHazard(FireHazard):
         if kind == "shelf":
             for frm, to, _ in self.toppled:
                 if to == cell:
-                    self.env.furniture_state[frm] = "toppled"      # drawn lying down
+                    self.env.furniture_state[frm] = "toppled"    
         self.landed.append([cell[0], cell[1], cell[2], kind, round(when, 2)])
         self.new_falls.append((cell, kind))
 
@@ -629,7 +500,7 @@ class EarthquakeHazard(FireHazard):
 
     def _quake_event_text(self, level):
         if self.ignited and self.fire:
-            return                                   # FireHazard's own fire text
+            return                                  
         roman = self._roman(self.peis)
         if self.phase == "calm":
             self.event = "Normal working day"
@@ -658,9 +529,6 @@ class EarthquakeHazard(FireHazard):
     def _roman(n):
         return {5: "V", 6: "VI", 7: "VII", 8: "VIII", 9: "IX"}.get(int(n), str(n))
 
-    # -----------------------------------------------------------------
-    # QUERIES used by agents, responders and the renderer
-    # -----------------------------------------------------------------
     def speed_factor(self, cell):
         state = self.debris.get(cell)
         if state == "tiles":
@@ -713,7 +581,6 @@ class EarthquakeHazard(FireHazard):
         task[2] += dt
         if not task[1]:
             if task[3] == 1 and task[2] >= CIVILIAN_GIVE_UP:
-                # Bare hands not enough: get a tool and keep going.
                 times = TOOL_DOOR_TIME if what == "door" else TOOL_DEBRIS_TIME
                 task[:] = [rng.uniform(*times), rng.random() >= TOOL_FAILS, 0.0, 2]
                 self.quake_events.append(

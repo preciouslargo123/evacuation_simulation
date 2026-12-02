@@ -1,4 +1,3 @@
-/* Multi-Hazard Crowd Dynamics - dashboard styles */
 :root {
   --bg: #0f141c;
   --panel: #161d28;
@@ -27,7 +26,6 @@ button, select, input { font: inherit; color: inherit; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 
-/* ---------- top bar ---------- */
 #topbar {
   display: flex; align-items: center; gap: 18px;
   padding: 10px 18px; height: 74px;
@@ -77,7 +75,6 @@ h1 { font-size: 17px; margin: 0; letter-spacing: .3px; white-space: nowrap; over
 .ev-lift { margin-left: 14px; font-weight: 600; color: #7fc3ff; }
 .ev-lift.recall { color: #ffb347; } .ev-lift.recalled, .ev-lift.power-cut { color: #ff6b5e; }
 
-/* ---------- layout ---------- */
 main { display: flex; height: calc(100% - 102px); }
 #view {
   position: relative; flex: 1; min-width: 0; overflow: hidden;
@@ -91,7 +88,6 @@ main { display: flex; height: calc(100% - 102px); }
   border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0;
 }
 
-/* ---------- overlays on the 3D view ---------- */
 .overlay { position: absolute; z-index: 5; }
 .top-left { top: 12px; left: 12px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .top-right { top: 12px; right: 12px; }
@@ -155,7 +151,6 @@ main { display: flex; height: calc(100% - 102px); }
 .tag.search { background: #8ccdff; color: #002235; }
 .tag.command { background: #fff; color: #222; }
 
-/* ---------- labels anchored in 3D ---------- */
 #labels { position: absolute; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
 .lbl {
   position: absolute; transform: translate(-50%, -100%); white-space: nowrap;
@@ -175,7 +170,6 @@ main { display: flex; height: calc(100% - 102px); }
 .lbl.sign.blocked { background: #c62828; }
 .lbl.room { background: rgba(255,255,255,.75); color: #1c2430; font-weight: 600; font-size: 10px; }
 
-/* ---------- side panel ---------- */
 .tabs { display: flex; padding: 10px 12px 0; gap: 4px; border-bottom: 1px solid var(--line); }
 .tabs button {
   flex: 1; background: transparent; border: 0; padding: 9px 6px; cursor: pointer; color: var(--muted);
@@ -235,7 +229,6 @@ input[type=range] { width: 100%; accent-color: var(--blue); margin: 6px 0 0; }
 .speed span { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
 .speed button { width: 32px; padding: 8px 0 !important; }
 
-/* ---------- results ---------- */
 .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
 .metric { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; }
 .metric span { display: block; font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -268,7 +261,6 @@ input[type=range] { width: 100%; accent-color: var(--blue); margin: 6px 0 0; }
   .kpi.wide { display: none; }
 }
 
-/* ---------- additions: night, follow card, new labels ---------- */
 #view.night { background: linear-gradient(180deg, #05080f 0%, #0d1626 50%, #17212f 100%); }
 .bottom-right { bottom: 12px; right: 12px; }
 #followCard {
@@ -293,7 +285,6 @@ input[type=range] { width: 100%; accent-color: var(--blue); margin: 6px 0 0; }
 .lbl.sign.liftsign { background: #34506e; }
 .lbl.sign.recall { background: #c77700; }
 
-/* ---- replay timeline, new labels ---------------------------------------- */
 .replay-bar { bottom: 14px; left: 50%; transform: translateX(-50%); width: min(760px, 62%);
   display: flex; align-items: center; gap: 10px; background: rgba(15, 20, 28, .82);
   border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px 4px 4px; backdrop-filter: blur(6px); }
@@ -311,7 +302,6 @@ input[type=range] { width: 100%; accent-color: var(--blue); margin: 6px 0 0; }
 .lbl.marked { background: #ffd21f; color: #2a2000; }
 .lbl.sign.exitsign { background: #0f9d48; color: #fff; box-shadow: 0 0 10px rgba(30, 220, 110, .8); }
 
-/* ---- analysis tab ---- */
 .an-field { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
 .an-field select { flex: 0 0 60%; }
 .an-buttons { display: flex; gap: 8px; margin: 10px 0 8px; }
@@ -337,14 +327,12 @@ input[type=range] { width: 100%; accent-color: var(--blue); margin: 6px 0 0; }
 .heat-legend[hidden] { display: none; }
 
 
-/* ---------- collapsible controls, hidden panel, full screen ---------- */
 #viewTools .tool-body { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 #viewTools.collapsed .tool-body { display: none; }
 #cameraButtons select, #viewTools select { background: transparent; border: 0; color: #cfd8e4;
   font-size: 12.5px; padding: 5px 6px; border-radius: 7px; cursor: pointer; }
 #cameraButtons select option, #viewTools select option { background: #18202b; }
 body.panel-hidden #panel { display: none; }
-/* Full screen: the header, the 3D simulation and the playback bar only. */
 body.fullscreen #statusbar, body.fullscreen #panel { display: none; }
 body.fullscreen main { height: calc(100% - 74px); }
 body.fullscreen #view .overlay { display: none !important; }
@@ -357,7 +345,6 @@ body.fullscreen #view #toast { display: block !important; }
 #fsHint.fade { opacity: 0; }
 .lbl { transition: opacity .25s; }
 
-/* playback bar buttons */
 .replay-bar .rb-run { width: 34px; height: 30px; border-radius: 999px !important; padding: 0 !important;
   background: var(--green) !important; color: #052012 !important; font-size: 13px; font-weight: 700; }
 .replay-bar .rb-run.pause { background: var(--orange) !important; color: #2b1300 !important; }
@@ -368,7 +355,6 @@ body.fullscreen #view #toast { display: block !important; }
   font-variant-numeric: tabular-nums; }
 .legend:not([open]) { width: auto; }
 
-/* collapsible settings sections */
 .sect-tools { display: flex; justify-content: flex-end; gap: 6px; margin: -4px 0 8px; }
 .sect-tools button { background: transparent; border: 1px solid var(--line); color: var(--muted);
   font-size: 11px; padding: 3px 9px; border-radius: 6px; cursor: pointer; }
@@ -384,7 +370,6 @@ details.sect[open] > summary::before { transform: rotate(90deg); }
 details.sect > summary:hover { color: #fff; }
 details.sect .sect-body { padding: 0 12px 10px; }
 
-/* ---------- landing page: editorial layout over the lone office at dusk ---------- */
 body.intro #topbar, body.intro #statusbar, body.intro #panel { display: none; }
 body.intro main { height: 100%; }
 body.intro #view .overlay { display: none !important; }
@@ -451,7 +436,6 @@ kbd { display: inline-block; min-width: 18px; text-align: center; padding: 1px 6
   .l-bottom { grid-template-columns: 1fr; height: auto; padding: 10px 16px; gap: 6px; } .l-sig, .l-count { display: none; }
   .l-choice { font-size: 17px; padding: 4px 8px; } .l-hint, .l-skip { display: none; }
 }
-/* Landing while the 3D city is still loading: only a dark screen with a spinner. */
 .skip-intro #landing { display: none; }
 #landing:not(.ready) > :not(.l-boot) { display: none; }
 .l-boot { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
@@ -476,7 +460,6 @@ kbd { display: inline-block; min-width: 18px; text-align: center; padding: 1px 6
 .l-note { top: 34px; }
 @media (max-width: 1100px) { .l-caption { width: 86vw; } }
 
-/* ---------- transition: landing page -> simulation ---------- */
 #landing.l-exit .l-nav { transform: translateY(-100%); opacity: 0; transition: transform .55s ease-in, opacity .55s; }
 #landing.l-exit .l-top { transform: translateY(-24px); opacity: 0; transition: transform .5s ease-in, opacity .5s; }
 #landing.l-exit .l-bottom { transform: translateY(100%); opacity: 0; transition: transform .55s ease-in, opacity .55s; }
@@ -497,7 +480,6 @@ kbd { display: inline-block; min-width: 18px; text-align: center; padding: 1px 6
 .l-trans-bar i { display: block; height: 100%; width: 0; background: var(--trans-c, #ff7a59); }
 .l-trans.show .l-trans-bar i { animation: lBar 1.1s .2s ease-in-out forwards; }
 @keyframes lBar { to { width: 100%; } }
-/* The simulation's own interface slides in after the transition. */
 body.app-enter #topbar { animation: aDown .7s ease-out both; }
 body.app-enter #statusbar { animation: aDown .7s .08s ease-out both; }
 body.app-enter #panel { animation: aLeft .8s .15s cubic-bezier(.2, .8, .2, 1) both; }

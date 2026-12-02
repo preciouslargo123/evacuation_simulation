@@ -4,227 +4,130 @@ import random
 from algorithms.pathfinding import astar
 from config import BASE_AGENT_SPEED
 
-
-# =====================================================================
-# MODEL PARAMETERS
-# ---------------------------------------------------------------------
-# Every value below is a documented modelling assumption for an
-# educational simulation. None of them is a validated engineering or
-# medical value. Spatial scale: 1 grid cell = 0.5 m x 0.5 m.
-# =====================================================================
-
-# Pre-movement (time between alarm and starting to evacuate), seconds.
-# Lognormal distribution: most people react within ~10-40 s, a few later.
 PRE_MOVEMENT_MEDIAN = 20.0
 PRE_MOVEMENT_SIGMA = 0.6
 PRE_MOVEMENT_MIN = 3.0
 PRE_MOVEMENT_MAX = 90.0
 
-# A direct cue (smoke at the occupant, or fire nearby on the same floor)
-# shortens the remaining pre-movement time to a few seconds.
+
 CUE_SMOKE_LEVEL = 0.12
 CUE_FIRE_RADIUS = 5
 CUE_RESPONSE_TIME = (1.0, 3.0)
 
-# Speeds (cells per second). BASE_AGENT_SPEED = 2.4 cells/s = 1.2 m/s.
-WALK_SPEED_RANGE = (0.80, 1.20)        # x BASE_AGENT_SPEED
-RUN_SPEED_RATIO = (1.40, 1.80)         # running speed / walking speed
-RUN_PANIC_THRESHOLD = 0.45             # panic level at which people run
-STAIR_SPEED_FACTOR = 0.65              # slower on stair flights
+
+WALK_SPEED_RANGE = (0.80, 1.20)        
+RUN_SPEED_RATIO = (1.40, 1.80)        
+RUN_PANIC_THRESHOLD = 0.45             
+STAIR_SPEED_FACTOR = 0.65             
 INJURED_SPEED_FACTOR = 0.60
-MOBILITY_IMPAIRED_SPEED = 0.45         # x normal walking speed
-MIN_SMOKE_SPEED_FACTOR = 0.35          # speed factor in the densest smoke
-CROWD_SLOWDOWN_PER_NEIGHBOUR = 0.12    # per nearby occupant (radius 1 cell)
+MOBILITY_IMPAIRED_SPEED = 0.45         
+MIN_SMOKE_SPEED_FACTOR = 0.35          
+CROWD_SLOWDOWN_PER_NEIGHBOUR = 0.12    
 MIN_CROWD_SPEED_FACTOR = 0.30
-MAX_STEP = 0.30                        # cells per update (numerical limit)
+MAX_STEP = 0.30                      
 
-# Crowd capacity: at most this many occupants may stand in one cell
-# (2 per 0.25 m^2 = 8 persons/m^2, i.e. a jammed crowd).
+
 CELL_CAPACITY = 2
-CONGESTION_PATIENCE = 2.0              # s before an occupant squeezes in
+CONGESTION_PATIENCE = 2.0              
 
-# Behaviour
-PANIC_TIME_CONSTANT = 2.0              # s for panic to adjust
+PANIC_TIME_CONSTANT = 2.0              
 HESITATION_DURATION = (1.0, 3.0)
 DISORIENTATION_SMOKE_LEVEL = 0.30
-DISORIENTATION_RATE = 0.60             # per s, scaled by excess smoke
+DISORIENTATION_RATE = 0.60             
 DISORIENTATION_DURATION = (2.0, 5.0)
 FOLLOW_RADIUS = 3.0
 REROUTE_INTERVAL = 3.0
-REROUTE_IMPROVEMENT = 0.80             # switch exit if alt cost < 80 %
+REROUTE_IMPROVEMENT = 0.80            
 REPLAN_INTERVAL = 1.0
 PERCEPTION_INTERVAL = 0.5
 
-# Falls: running occupants in a crowd or on stairs can trip.
-FALL_RATE = 0.020                      # per second, x panic, when at risk
-FALL_SERIOUS_PROBABILITY = 0.15        # fall leaves the person unable to move
+FALL_RATE = 0.020                     
+FALL_SERIOUS_PROBABILITY = 0.15        
 
-# --- Lifts (see simulation/elevators.py) ---
-# Some people walk to the lifts out of habit. Before the alarm the lifts
-# work: a car comes, they ride down and walk out from the ground floor.
-# Once the lifts are in fire recall (or have no power) calls are ignored:
-# they wait, then give up and take the stairs. They give up at once when
-# they see smoke or fire nearby, or when a fire warden tells them.
-# Patience (counted only while the lifts are out of service): lognormal,
-# median 25 s (assumption). Inside a car the smoke dose is low
-# (x LIFT_DOSE_FACTOR) unless the car is stuck near the fire floor.
+
 ELEVATOR_PATIENCE_MEDIAN = 25.0
 ELEVATOR_PATIENCE_SIGMA = 0.5
 ELEVATOR_PATIENCE_RANGE = (8.0, 90.0)
-ELEVATOR_NEAR = 3                      # waits within 3 cells of the lift doors
+ELEVATOR_NEAR = 3                      
 LIFT_DOSE_FACTOR = 0.3
-LIFT_SMOKE_GIVE_UP = 0.30   # smoke level that makes a waiting person abandon a working lift
+LIFT_SMOKE_GIVE_UP = 0.30   
 
-# --- Groups (families, friends, colleagues) ---------------------------
-# Assumptions: members gather before leaving (the group starts when its
-# slowest member is ready, plus a short gathering time), take the same exit
-# and keep together: someone more than GROUP_GAP cells ahead waits. They
-# give up waiting after GROUP_MAX_WAIT s in total, or at once in thick smoke
-# or near fire (then each goes on alone).
-GROUP_GATHER_TIME = (4.0, 12.0)        # s added to the group's reaction time
-GROUP_GAP = 6                          # cells (3 m)
-GROUP_MAX_WAIT = 30.0                  # s
+GROUP_GATHER_TIME = (4.0, 12.0)       
+GROUP_GAP = 6                          
+GROUP_MAX_WAIT = 30.0                  
 GROUP_SMOKE_LEAVE = 0.30
 
-# --- Counterflow on the stairs ---------------------------------------
-# Firefighters climbing a stair slow the people coming down (and the
-# reverse, see responders.py). Assumed: -25 % per firefighter within
-# COUNTERFLOW_RADIUS cells, at most -50 %.
 COUNTERFLOW_RADIUS = 3
 COUNTERFLOW_PER_PERSON = 0.25
 COUNTERFLOW_MIN = 0.50
 
-# --- Evacuation chair (wheelchair users above the ground floor) -------
-# A fire warden who has finished the sweep brings a wheelchair user waiting
-# at a stair landing down in an evacuation chair (assumed 0.5 m/s on the
-# stairs, 0.8 m/s on the level).
-EVAC_CHAIR_STAIR_SPEED = 1.0           # cells/s
-EVAC_CHAIR_LEVEL_SPEED = 1.6           # cells/s
+EVAC_CHAIR_STAIR_SPEED = 1.0          
+EVAC_CHAIR_LEVEL_SPEED = 1.6           
 
-# --- Power failure at night (emergency lighting only) ----------------
-# Assumed: 20 % slower walking and 1.5x more disorientation in smoke.
+
 DARK_SPEED_FACTOR = 0.80
 DARK_DISORIENTATION_FACTOR = 1.5
 
-# --- Fire wardens ---
-# Trained staff (one per floor): react quickly, stay calm, sweep the rooms
-# of their floor and tell everyone they reach to leave now and use the
-# stairs, then evacuate themselves. They abandon the sweep in smoke.
-WARDEN_REACTION = (3.0, 8.0)           # s after the alarm
-WARDEN_VOICE_RADIUS = 6.0              # cells (3 m) - people they reach
+WARDEN_REACTION = (3.0, 8.0)           
+WARDEN_VOICE_RADIUS = 6.0              
 WARDEN_ABORT_SMOKE = 0.30
-WARNED_RESPONSE = (1.0, 3.0)           # s for a warned person to set off
+WARNED_RESPONSE = (1.0, 3.0)           
 
-# --- Shelter in place ---
-# When fire cuts off every way out, a trapped person moves to the safest
-# room they can still reach (least smoke, furthest from the fire, ideally
-# by a window), closes the door, calls the emergency number (so the fire
-# brigade knows where they are) and signals from the window - the advice
-# fire services give (e.g. US Fire Administration / NFPA "if you can't get
-# out"). They close the room's doors: the fire model then lets only a
-# little smoke through those doors and stops the fire there until it burns
-# through (see hazards/fire.py, CLOSED_DOOR_FACTOR). Staying low by the
-# window also lowers their dose rate (x SHELTER_DOSE_FACTOR, assumption).
-SHELTER_DOSE_FACTOR = 0.4          # staying low, near the window, gaps sealed
-SHELTER_SEARCH_CELLS = 500         # cells searched for a shelter
-SHELTER_FIRE_LIMIT = 2             # leave the shelter if fire gets this close
+SHELTER_DOSE_FACTOR = 0.4        
+SHELTER_SEARCH_CELLS = 500         
+SHELTER_FIRE_LIMIT = 2             
 
-# --- Unaware occupants ---
-# Some people do not notice the alarm or the fire at first (closed meeting
-# room or restroom, headphones, absorbed in work). Until UNAWARE time has
-# passed they ignore the alarm and faint smoke - but not flames close by or
-# thick smoke. Often they set off too late, when the fire has grown across
-# their way out.
-UNAWARE_TIME = (30.0, 90.0)        # s after the alarm (assumption)
-UNAWARE_SMOKE_LEVEL = 0.30         # smoke this thick is noticed even so
+UNAWARE_TIME = (30.0, 90.0)        
+UNAWARE_SMOKE_LEVEL = 0.30         
 
-# --- Crawling under smoke ---
-# In thick smoke people drop low, where the air is cleaner: slower, but a
-# smaller dose (cf. "stay low" guidance; factors are assumptions).
-CRAWL_SMOKE_LEVEL = 0.30            # layer down to ~1.5 m: people drop and crawl
+CRAWL_SMOKE_LEVEL = 0.30            
 CRAWL_SPEED_FACTOR = 0.45
 CRAWL_DOSE_FACTOR = 0.50
 
-# Fractional effective dose (FED-style) accumulation, per second.
-# Dose 1.0 = incapacitation for an occupant of median susceptibility.
-SMOKE_DOSE_RATE = 1.0 / 25.0           # at smoke concentration 1.0
-FIRE_DOSE_RATE = 1.0 / 4.0             # standing in a burning cell
-RADIANT_DOSE_RATE = 1.0 / 40.0         # per adjacent burning cell
-LYING_DOSE_FACTOR = 0.40               # lying below the smoke layer
-CARRIED_DOSE_FACTOR = 0.50             # carried out by a firefighter
-SUSCEPTIBILITY_SIGMA = 0.25            # spread of individual thresholds
-INJURY_FRACTION = 0.30                 # injured at 30 % of threshold
-FATAL_MULTIPLIER = 2.0                 # casualty at 2 x threshold
-
-# Heat from the room's hot layer (convected heat), ISO 13571 / Purser:
-# time to incapacitation t = 5e7 * T^-3.4 minutes (T in C), so the heat
-# FED grows at 1 / t per minute. Negligible below ~40 C, about 4 min at
-# 120 C, under a minute at 200 C and seconds near flashover.
+SMOKE_DOSE_RATE = 1.0 / 25.0          
+FIRE_DOSE_RATE = 1.0 / 4.0             
+RADIANT_DOSE_RATE = 1.0 / 40.0         
+LYING_DOSE_FACTOR = 0.40               
+CARRIED_DOSE_FACTOR = 0.50             
+SUSCEPTIBILITY_SIGMA = 0.25           
+INJURY_FRACTION = 0.30                 
+FATAL_MULTIPLIER = 2.0                 
 HEAT_FED_MIN_TEMP = 40.0
 
-
-# --- Smoke layer (two-zone picture) --------------------------------
-# Hot smoke collects under the ceiling and the layer grows downwards. The
-# smoke concentration of a cell (0..1) is read as how far the layer has
-# come down: interface height = CEILING_M * (1 - c / LAYER_FULL_SMOKE),
-# so at c = 0.6 the smoke reaches the floor. A person whose head is above
-# the interface breathes the layer; below it they get only a small share
-# (BELOW_LAYER_SHARE) of its smoke and heat. Heads: standing 1.6 m,
-# crawling 0.5 m, lying 0.3 m, carried 1.3 m. (Assumed values.)
 CEILING_M = 3.0
 LAYER_FULL_SMOKE = 0.6
 BELOW_LAYER_SHARE = 0.10
-IN_LAYER_HEAT = 0.85                # share of the layer's temperature rise in the layer
+IN_LAYER_HEAT = 0.85                
 BELOW_LAYER_HEAT = 0.15
 HEAD_HEIGHT = {"standing": 1.6, "crawling": 0.5, "lying": 0.3, "carried": 1.3}
 
-# --- Seeing exit signs in smoke (Jin 1978) ---------------------------
-# Visibility of a lit exit sign V = K / Cs with K = 8; Cs = SMOKE_EXTINCTION
-# x concentration at eye level (assumed mapping). Below SIGNS_VISIBLE_M
-# people cannot see the next sign and may lose their way; if they can see
-# someone heading out within their visibility they follow them, otherwise
-# they feel along the walls.
-SMOKE_EXTINCTION = 2.0              # 1/m at concentration 1.0
+SMOKE_EXTINCTION = 2.0              
 
-# Visitors know only the entrance they came in by (the main, west entrance);
-# they take another exit only if they can see it close by, or a warden tells them.
-# Earthquake: Drop, Cover and Hold (PHIVOLCS / NDRRMC drill procedure)
-# Shaking at or above DCH_TRIGGER_G makes people drop and take cover where
-# they are: under a desk or table if one is next to them (best protection),
-# otherwise crouched against an inside wall covering head and neck; on a
-# stair they crouch and hold the handrail. Protection = share of the injury
-# risk from falling objects removed [A].
 DCH_TRIGGER_G = 0.05
-DCH_DROP_TIME = 1.5                    # s to get down and under cover
-# People first need a moment to recognise that it is an earthquake (startle,
-# looking around); meanwhile they are still on their feet. Lognormal,
-# median 1.5 s, capped at 5 s [A].
+DCH_DROP_TIME = 1.5                   
+
 RECOGNISE_MEDIAN = 1.5
 RECOGNISE_SIGMA = 0.6
 RECOGNISE_MAX = 5.0
-# With the earthquake alarm already sounding they react faster [A].
 ALARM_RECOGNISE_MEDIAN = 0.8
 ALARM_RECOGNISE_MAX = 2.5
 COVER_UNDER_TABLE = 0.90
 COVER_AGAINST_WALL = 0.50
 COVER_ON_STAIRS = 0.30
 COVER_FURNITURE = ("desk", "table", "conference_table", "reception_desk")
-# People who stay on their feet in strong shaking may fall: rate per second
-# rises with the floor acceleration above STAND_LIMIT_G (PEIS VII: "difficult
-# to stand in upper floors"; VIII: "difficult to stand even outdoors") [A].
+
 STAND_LIMIT_G = 0.15
-SHAKE_FALL_RATE = 0.06                 # per s per g above the limit
-SHAKE_FALL_INJURY = 0.50               # share of those falls that injure
-SHAKE_FALL_SERIOUS = 0.10              # share that leave them unable to move
-RUN_IN_SHAKING_SPEED = 0.5             # those who try to run while it shakes
-QUAKE_REACTION = (1.0, 4.0)            # s to stand up once the shaking stops
+SHAKE_FALL_RATE = 0.06                 
+SHAKE_FALL_INJURY = 0.50               
+SHAKE_FALL_SERIOUS = 0.10              
+RUN_IN_SHAKING_SPEED = 0.5             
+QUAKE_REACTION = (1.0, 4.0)            
 
 VISITOR_ENTRANCE = "West"
-VISITOR_SIGHT_CELLS = 24            # 12 m
+VISITOR_SIGHT_CELLS = 24           
 SIGN_K = 8.0
 SIGNS_VISIBLE_M = 5.0
-LOST_RATE = 0.35                    # per s at zero visibility
-
+LOST_RATE = 0.35                    
 
 def layer_interface(c):
     """Height (m) of the smoke layer's lower edge for concentration c."""
@@ -258,9 +161,6 @@ def exit_group(cell):
     return "West" if cell[1] == 0 else "East"
 
 
-# =====================================================================
-# SHARED MOVEMENT
-# =====================================================================
 class MobileAgent:
     """
     Path following on the floor-aware grid, shared by occupants and
@@ -354,7 +254,6 @@ class MobileAgent:
 
         gf, gx, gy = df / dist, dx / dist, dy / dist
 
-        # Crowd capacity: wait if the next cell is full.
         if (
             occupancy is not None
             and self.uses_capacity
@@ -370,8 +269,6 @@ class MobileAgent:
         in_transition = target[0] != current[0] or not self.on_level_cell()
 
         if in_transition:
-            # Floor change: straight line; the logical cell stays on one
-            # of the two linked stair cells.
             candidate = [
                 self.position[0] + gf * step,
                 self.position[1] + gx * step,
@@ -382,7 +279,6 @@ class MobileAgent:
             else:
                 candidate_cell = self._transition_origin(environment, target, candidate)
         else:
-            # Same-floor move with light lateral repulsion from others.
             rx = ry = 0.0
             for other in other_agents:
                 if (
@@ -413,7 +309,6 @@ class MobileAgent:
             candidate_cell = (round(candidate[0]), round(candidate[1]),
                               round(candidate[2]))
 
-            # Steering must not leave the route's two cells.
             if candidate_cell not in (current, target):
                 candidate = [self.position[0],
                              self.position[1] + gx * step,
@@ -444,10 +339,6 @@ class MobileAgent:
                 return "goal"
         return None
 
-
-# =====================================================================
-# OCCUPANT
-# =====================================================================
 class Occupant(MobileAgent):
     """
     Building occupant (autonomous evacuating agent).
@@ -465,11 +356,8 @@ class Occupant(MobileAgent):
                  rng=None, mobility_impaired=False, elevator_user=False):
         cell = normalize_cell(cell)
 
-        # Each simulation passes its own random-number generator, so runs
-        # are reproducible from their seed regardless of run order.
         self.rng = rng if rng is not None else random
 
-        # Run-level behaviour settings (from the scenario settings).
         behaviour = behaviour or {}
         self.pre_movement_median = float(
             behaviour.get("pre_movement_median", PRE_MOVEMENT_MEDIAN)
@@ -480,7 +368,6 @@ class Occupant(MobileAgent):
         self.id = agent_id
         self._init_motion(cell)
 
-        # --- Individual characteristics (randomised once) -------------
         self.mobility_impaired = bool(mobility_impaired)
         self.walk_speed = (
             BASE_AGENT_SPEED
@@ -493,8 +380,7 @@ class Occupant(MobileAgent):
             self.run_speed = self.walk_speed
         self.speed = self.walk_speed
 
-        # Reaction time = alarm delay + individual pre-movement time.
-        # A direct cue (smoke, nearby fire) can override the alarm delay.
+
         self.reaction_delay = self.alarm_delay + min(
             PRE_MOVEMENT_MAX,
             max(
@@ -504,12 +390,11 @@ class Occupant(MobileAgent):
                 )
             )
         )
-        self.stress = self.rng.uniform(0.05, 0.35)       # baseline anxiety
-        self.hesitancy = self.rng.uniform(0.0, 0.08)     # pauses per second
-        self.herding = self.rng.uniform(0.0, 0.60)       # tendency to follow
+        self.stress = self.rng.uniform(0.05, 0.35)      
+        self.hesitancy = self.rng.uniform(0.0, 0.08)     
+        self.herding = self.rng.uniform(0.0, 0.60)       
         self.susceptibility = self.rng.lognormvariate(0.0, SUSCEPTIBILITY_SIGMA)
 
-        # --- Dynamic state --------------------------------------------
         self.time = 0.0
         self.reaction_elapsed = 0.0
         self.cue_received = False
@@ -517,20 +402,19 @@ class Occupant(MobileAgent):
         self.status = "pre_evacuation"
         self.state = "Waiting"
         self.evacuated = False
-        self.sheltered = False          # kept for engine compatibility
+        self.sheltered = False           
         self.injured = False
         self.incapacitated = False
         self.casualty = False
-        self.immobile_cause = None      # "smoke" or "fall"
+        self.immobile_cause = None      
         self.fell = False
 
-        # Rescue
-        self.awaiting_rescue = False    # waiting at a refuge (stair landing)
-        self.carried_by = None          # firefighter carrying this person
-        self.escorted_by = None         # firefighter guiding this person
+        self.awaiting_rescue = False   
+        self.carried_by = None         
+        self.escorted_by = None         
         self.rescued = False
         self.rescue_time = None
-        self.recovered = False          # body brought out by firefighters
+        self.recovered = False          
 
         self.panic = self.stress
         self.exit_choice = None
@@ -542,27 +426,21 @@ class Occupant(MobileAgent):
         self.label_timer = 0.0
         self.label = None
 
-        # Perceived hazard (refreshed every PERCEPTION_INTERVAL)
         self.local_smoke = 0.0
         self.fire_here = False
         self.adjacent_fire = 0
         self.fire_nearby = False
 
-        # Recorded outcomes
         self.dose = 0.0
-        self.heat_dose = 0.0            # part of the dose from the hot layer
-        self.local_temp = 20.0          # air temperature around the person (C)
+        self.heat_dose = 0.0           
+        self.local_temp = 20.0          
         self.layer_rise = 0.0
-        self.interface_m = 3.0          # height of the smoke layer's lower edge (m)
+        self.interface_m = 3.0          
         self.in_layer = False
         self.eye_smoke = 0.0
-        self.visibility = 99.0          # m, lit exit sign (Jin)
-        self.following = None           # person followed when lost in smoke
-        self.visitor = False            # only knows the main entrance
-        self.knows_building = True
-        self.lost_time = 0.0
-        self.peak_temp = 20.0
-        self.hazard_exposure = 0.0      # = dose, name kept for engine
+        self.visibility = 99.0          
+        self.following = None           
+        self.hazard_exposure = 0.0     
         self.time_in_smoke = 0.0
         self.start_time = None
         self.evacuation_time = None
@@ -571,23 +449,19 @@ class Occupant(MobileAgent):
         self.casualty_time = None
         self.exit_used = None
 
-        # Outside the building: walking to the assembly point or triage
         self.outside_pos = None
         self.outside_goal = None
         self.outside_route = []
 
-        # Medical care (see simulation/medical.py)
-        self.patient = False            # needs to be seen by paramedics
-        self.triage = None              # "RED", "YELLOW" or "GREEN"
-        self.treatment_state = None     # waiting / treating / discharged / ...
+        self.patient = False            
+        self.triage = None              
+        self.treatment_state = None     
         self.treated_time = None
         self.wait_start = None
-        self.triage_goal = None          # triage place while carried on a stretcher
-        self.checked = False             # assessed by a paramedic at the assembly point
+        self.triage_goal = None         
+        self.checked = False             
         self.on_stretcher = False
-        self.hospital = False           # taken to hospital by ambulance
-
-        # Lifts (see ELEVATOR_*): None / "going" / "waiting" / "done"
+        self.hospital = False           
         self.elevator_user = bool(elevator_user) and not self.mobility_impaired
         self.elevator_phase = None
         self.elevator_wait = 0.0
@@ -596,71 +470,63 @@ class Occupant(MobileAgent):
             ELEVATOR_PATIENCE_RANGE[0],
             self.rng.lognormvariate(math.log(ELEVATOR_PATIENCE_MEDIAN),
                                     ELEVATOR_PATIENCE_SIGMA)))
-        self.used_elevator_time = 0.0   # time lost waiting at the lifts
-        self.in_lift = None             # the lift car this person is riding in
-        self.rode_lift = False          # got down by lift
+        self.used_elevator_time = 0.0   
+        self.in_lift = None             
+        self.rode_lift = False          
 
-        # Fire warden role (set by the engine with make_warden)
         self.warden = False
-        self.warden_phase = None        # "sweeping" / "done"
-        self.sweep = []                 # cells to visit
-        self.warned = False             # told to leave by a warden
+        self.warden_phase = None       
+        self.sweep = []                 
+        self.warned = False             
         self.people_warned = 0
         self.crawling = False
-        self.shelter_cell = None        # where a trapped person takes shelter
-        self.sheltering = False         # in the shelter, door closed
-        self.shelter_reported = False   # emergency call logged
-        self.unaware_until = 0.0        # ignores alarm and cues until then
+        self.shelter_cell = None        
+        self.sheltering = False         
+        self.shelter_reported = False   
+        self.unaware_until = 0.0       
 
-        # Groups (set by the engine): list of the members (including self)
         self.group = None
         self.group_id = None
-        self.group_wait = 0.0           # s spent waiting for the group
-        self.left_group = False         # gave up waiting, goes on alone
+        self.group_wait = 0.0          
+        self.left_group = False        
         self.waiting_for_group = False
-        # Counterflow and darkness
         self.in_counterflow = False
         self.counterflow_time = 0.0
-        # Evacuation chair
-        self.in_chair = False           # being taken down in an evacuation chair
-        self.chair_helper = None        # warden coming with a chair
-        self.chair_victim = None        # (warden) person being helped
-        self.chair_done = False         # (warden) no more chair work
-        self.assisted_out = False       # brought out by a warden in a chair
+        self.in_chair = False          
+        self.chair_helper = None        
+        self.chair_victim = None        
+        self.chair_done = False        
+        self.assisted_out = False      
         self.people_assisted = 0
-        # Earthquake (set by the engine for earthquake runs)
-        self.dch = True                 # drops, covers and holds when it shakes
-        self.freeze_type = "freeze"     # if not: "freeze" in place or "run"
+        self.dch = True                 
+        self.freeze_type = "freeze"    
         self.covering = False
         self.cover_protection = 0.0
-        self.cover_kind = None          # "table" / "wall" / "stairs"
+        self.cover_kind = None          
         self.cover_timer = 0.0
-        self.cover_time = 0.0           # s spent under cover
+        self.cover_time = 0.0           
         self.stand_up_timer = 0.0
-        self.trauma = 0                 # 0 none, 1 minor, 2 serious, 3 fatal
-        self.pinned = False             # trapped under debris: needs extrication
+        self.trauma = 0                 
+        self.pinned = False             
         self.was_pinned = False
         self.pinned_time = None
-        # Self-help after an earthquake
-        self.self_rescue = None         # obstruction they are working on
-        self.cant_clear = set()         # obstructions they gave up on
-        self.will_help = None           # decided the first time someone needs help
-        self.helping = None             # trapped colleague they are helping
+        self.self_rescue = None         
+        self.cant_clear = set()         
+        self.will_help = None           
+        self.helping = None             
         self.help_timer = 0.0
         self.help_scan = 0.0
-        self.helpers = set()            # (as a victim) ids of people helping
-        self.free_task = None           # [work needed, possible by hand, work done]
+        self.helpers = set()            
+        self.free_task = None           
         self.free_given_up = False
-        self.reported = False           # someone told the rescuers where they are
+        self.reported = False           
         self.freed_by_occupants = False
         self.helped_free = 0
         self.shake_fall = False
-        self.recognise_left = None      # s until they realise it is an earthquake
-        self._speed_hazard = None
+        self.recognise_left = None     
 
         self.last_position = tuple(self.position)
 
-    # -----------------------------------------------------------------
     @property
     def needs_rescue(self):
         """Alive, inside, and unable to get out without help."""
@@ -669,10 +535,6 @@ class Occupant(MobileAgent):
             and (self.incapacitated or self.awaiting_rescue
                  or self.status == "trapped")
         )
-
-    # =================================================================
-    # PERCEPTION AND HEALTH
-    # =================================================================
 
     def _perceive(self, hazard):
         smoke = getattr(hazard, "smoke", {})
@@ -719,9 +581,7 @@ class Occupant(MobileAgent):
             heat *= SHELTER_DOSE_FACTOR
         self.heat_dose += heat * dt
         self.dose += heat * dt
-        # Smoke: only what reaches the person's head (smoke layer).
         smoke_rate = SMOKE_DOSE_RATE * self.local_smoke * share
-        # Flames: standing in or next to burning cells.
         flame_rate = RADIANT_DOSE_RATE * self.adjacent_fire + (FIRE_DOSE_RATE if self.fire_here else 0.0)
         if self.carried_by is not None:
             flame_rate *= CARRIED_DOSE_FACTOR
@@ -766,18 +626,13 @@ class Occupant(MobileAgent):
             self.awaiting_rescue = False
             self.escorted_by = None
 
-    # =================================================================
-    # ROUTE CHOICE
-    # =================================================================
-
     def _route_cost_function(self, hazard):
         fire = getattr(hazard, "fire", set())
         escorted = self.escorted_by is not None
 
         def cost(cell):
             if cell in fire:
-                return math.inf          # never route through flames
-            # An escorted person trusts the firefighter and ignores smoke.
+                return math.inf          
             return 0.0 if escorted else hazard.cost_at(cell)
 
         return cost
@@ -868,8 +723,7 @@ class Occupant(MobileAgent):
                     self._show("Following", 3.0)
 
     def _replan(self, environment, hazard):
-        # With a rescuer at their side, a person can go where the rescuer
-        # clears the way (jammed doors, debris) - see _escort_clearing.
+
         if self.escorted_by is not None:
             environment.rescuer_pass = True
             try:
@@ -888,7 +742,6 @@ class Occupant(MobileAgent):
         self.path = astar(self.cell, self._exit_goals(environment),
                           environment, cost)
         if not self.path and self.exit_choice is not None:
-            # Own exit unreachable: try any exit.
             self.path = astar(self.cell, self._exit_goals(environment, None),
                               environment, cost)
             if self.path:
@@ -897,8 +750,6 @@ class Occupant(MobileAgent):
         self.self_rescue = None
         if not self.path and hasattr(hazard, "civilian_work") and not self.mobility_impaired \
                 and not environment.rescuer_pass:
-            # Earthquake: no way out - but maybe only a jammed door or a pile
-            # of debris is in the way. Try to get through it themselves.
             environment.rescuer_pass = True
             try:
                 route = astar(self.cell, self._exit_goals(environment, None), environment, cost)
@@ -922,15 +773,11 @@ class Occupant(MobileAgent):
             return
         alt = astar(self.cell, others, environment, cost)
         if alt and not self.knows_building and self._visitor_route(environment, cost, alt) is not alt:
-            return                       # a visitor doesn't know that way
+            return                       
         if alt and self._path_cost(alt, cost) < REROUTE_IMPROVEMENT * current_cost:
             self.exit_choice = other
             self.path = alt
             self._show("Rerouting", 2.0)
-
-    # =================================================================
-    # BEHAVIOUR HELPERS
-    # =================================================================
 
     def _show(self, label, duration):
         self.label = label
@@ -944,7 +791,7 @@ class Occupant(MobileAgent):
             + (0.15 if self.injured else 0.0)
         )
         if self.escorted_by is not None:
-            hazard_drive *= 0.4          # a firefighter's presence calms
+            hazard_drive *= 0.4          
         target = self.stress + self.panic_sensitivity * hazard_drive
         target = max(0.0, min(1.0, target))
         blend = min(1.0, dt / PANIC_TIME_CONSTANT)
@@ -992,7 +839,7 @@ class Occupant(MobileAgent):
         if hz is not None and hasattr(hz, "speed_factor"):
             debris = hz.speed_factor(self.cell)
             if hz.pfa(self.cell[0]) >= DCH_TRIGGER_G:
-                debris *= RUN_IN_SHAKING_SPEED       # staggering in the shaking
+                debris *= RUN_IN_SHAKING_SPEED       
         return (base * smoke_factor * crowd_factor * stair_factor * injury_factor
                 * crawl_factor * counter * dark * debris)
 
@@ -1063,7 +910,7 @@ class Occupant(MobileAgent):
                 c[0] == self.shelter_cell[0]
                 and abs(c[1] - self.shelter_cell[1]) + abs(c[2] - self.shelter_cell[2]) <= SHELTER_FIRE_LIMIT
                 for c in fire):
-            self.shelter_cell = None           # fire reached the shelter: move on
+            self.shelter_cell = None           
             self.sheltering = False
         if self.shelter_cell is None and on_floor_cell:
             taken = {o.shelter_cell for o in other_agents
@@ -1111,9 +958,6 @@ class Occupant(MobileAgent):
             return best
         return None
 
-    # =================================================================
-    # EARTHQUAKE
-    # =================================================================
     def struck(self, hurt, kind, heavy=False, trapped=False):
         """Hit by a falling object (called by the engine). trapped = caught
         under it (cannot get out alone), whether or not badly hurt."""
@@ -1188,8 +1032,7 @@ class Occupant(MobileAgent):
         """Drop, cover and hold while it shakes. Returns True if the person
         does nothing else this step."""
         busy = self._quake_busy(dt, environment, hazard)
-        # The reaction clock keeps running while people take cover (their
-        # start time is measured from the beginning of the run).
+
         if busy and self.status == "pre_evacuation":
             self.reaction_elapsed += dt
         return busy
@@ -1199,8 +1042,7 @@ class Occupant(MobileAgent):
         alarm = getattr(hazard, "quake_alarm", False)
         if (pfa >= DCH_TRIGGER_G or alarm) and not self.evacuated and self.escorted_by is None:
             self.stand_up_timer = self.rng.uniform(*QUAKE_REACTION)
-            # A moment to realise what is happening (not if already under
-            # cover); quicker when the earthquake alarm is sounding.
+
             if self.recognise_left is None:
                 median, cap = ((ALARM_RECOGNISE_MEDIAN, ALARM_RECOGNISE_MAX) if alarm
                                else (RECOGNISE_MEDIAN, RECOGNISE_MAX))
@@ -1213,8 +1055,8 @@ class Occupant(MobileAgent):
                     return True
                 self.state = "Startled"
                 if self.status == "pre_evacuation" or self.dch:
-                    return True                 # stops, looks around
-                return False                    # was already walking: keeps going
+                    return True                 
+                return False                    
             if self.dch and not self.mobility_impaired:
                 if not self.covering:
                     self.covering = True
@@ -1227,7 +1069,6 @@ class Occupant(MobileAgent):
                               "stairs": "Crouching, holding the rail"}[self.cover_kind]
                 return True
             if self.mobility_impaired:
-                # Wheelchair users: lock the wheels, cover head and neck.
                 if not self.covering:
                     self.covering = True
                     self.cover_timer = 0.0
@@ -1235,7 +1076,6 @@ class Occupant(MobileAgent):
                 self.cover_timer += dt
                 self.state = "Lock wheels, cover head"
                 return True
-            # Did not drop: on their feet in the shaking - may fall.
             self._shake_fall_risk(dt, pfa)
             if self.incapacitated:
                 return True
@@ -1243,23 +1083,20 @@ class Occupant(MobileAgent):
                 self.state = "Frozen in place"
                 return True
             if self.status == "pre_evacuation" and not self.cue_received:
-                # Tries to get out while it still shakes.
                 self.cue_received = True
                 self.reaction_delay = min(self.reaction_delay,
                                           self.reaction_elapsed + self.rng.uniform(0.5, 2.0))
             self.label, self.label_timer = "Running in the shaking", 1.0
             return False
         if pfa < DCH_TRIGGER_G and not alarm:
-            self.recognise_left = None          # the next shock needs recognising again
-        if self.covering:
-            # Shaking over: get up after a moment.
+            self.recognise_left = None          
+
             self.stand_up_timer -= dt
             if self.stand_up_timer > 0:
                 return True
             self.covering = False
             self.cover_protection = 0.0
-            # Keep the route: someone crouching on a stair flight cannot
-            # plan a new one there (routes start on level ground).
+
         return False
 
     def _help_trapped(self, dt, environment, hazard, other_agents, occupancy):
@@ -1276,7 +1113,6 @@ class Occupant(MobileAgent):
             self._stop_helping()
             return False
         v = self.helping
-        # Too dangerous (fire / smoke close): leave them for the rescuers.
         if self.local_smoke >= WARDEN_ABORT_SMOKE:
             if v is not None:
                 v.reported = True
@@ -1308,12 +1144,10 @@ class Occupant(MobileAgent):
             self.help_timer = 0.0
             self.sheltering = False
             if self.status == "pre_evacuation":
-                # Seeing a colleague trapped is a cue on its own: act now.
                 self.status = "evacuating"
                 self.cue_received = True
                 self.reaction_delay = min(self.reaction_delay, self.reaction_elapsed)
             self._show("Going to help", 3.0)
-        # The victim no longer needs us?
         if v.casualty or v.carried_by is not None or v.escorted_by is not None or \
                 (not v.pinned and self.help_timer <= 0):
             self._stop_helping()
@@ -1333,7 +1167,6 @@ class Occupant(MobileAgent):
             self.speed = self._effective_speed(environment, 0.0)
             self.advance(dt, environment, self.speed, occupancy, other_agents, [v.cell])
             return True
-        # Badly hurt colleague already freed: first aid, then go for help.
         if not v.pinned:
             self.help_timer -= dt
             self.state = "First aid for an injured colleague"
@@ -1344,18 +1177,16 @@ class Occupant(MobileAgent):
                 self.path = []
                 return False
             return True
-        # Lifting the debris off.
         if v.free_task is None:
             r = hazard.qrng
             v.free_task = [r.uniform(*CIVILIAN_FREE_TIME), r.random() >= PIN_TOO_HEAVY, 0.0, 1]
         v.free_task[2] += dt
         self.state = "Freeing a trapped colleague"
-        if v.free_given_up:                  # the other helper already gave up
+        if v.free_given_up:                 
             self._stop_helping()
             self.path = []
             return False
         if not v.free_task[1] and v.free_task[3] == 1 and v.free_task[2] >= CIVILIAN_GIVE_UP:
-            # Too heavy to lift: lever it off with a desk leg / chair.
             r = hazard.qrng
             v.free_task[:] = [r.uniform(*TOOL_FREE_TIME), r.random() >= TOOL_FAILS, 0.0, 2]
             hazard.quake_events.append(f"Occupants lever the debris off occupant {v.id} with a "
@@ -1379,7 +1210,7 @@ class Occupant(MobileAgent):
                 + (" - they walk out together" if walks else
                    " - badly hurt, not moved; first aid until help is called"))
             if walks:
-                v.status = "evacuating"         # leaves with the others
+                v.status = "evacuating"         
                 v.state = "Freed - leaving"
                 self._stop_helping()
                 self.path = []
@@ -1423,10 +1254,6 @@ class Occupant(MobileAgent):
         if rescued:
             self.rescued = True
             self.rescue_time = self.time
-
-    # =================================================================
-    # LIFTS AND FIRE WARDENS
-    # =================================================================
 
     def make_unaware(self, rng):
         """This person notices nothing for a while (see UNAWARE_TIME)."""
@@ -1510,8 +1337,7 @@ class Occupant(MobileAgent):
             return True
         system = getattr(environment, "lift_system", None)
         in_service = system is not None and system.in_service
-        # While the lifts still run normally a little smoke does not stop
-        # someone waiting for one; once they are recalled any cue does.
+
         smoke_limit = LIFT_SMOKE_GIVE_UP if in_service else CUE_SMOKE_LEVEL
         if (self.elevator_told or self.local_smoke >= smoke_limit
                 or self.fire_nearby):
@@ -1523,7 +1349,7 @@ class Occupant(MobileAgent):
                                                  and self.on_level_cell()):
             self.elevator_phase = "waiting"
             if not in_service:
-                self.elevator_wait += dt      # only counts once nothing comes
+                self.elevator_wait += dt      
             self.used_elevator_time += dt
             self.state = "Waiting for lift"
             self.path = []
@@ -1531,7 +1357,6 @@ class Occupant(MobileAgent):
                 self._give_up_lift(environment, hazard, other_agents, "patience")
                 return True
             return False
-        # Walking to the lifts.
         if (not self.path or self.replan_timer <= 0) and self.on_level_cell():
             self.path = astar(current, lift["lobby"], environment,
                               self._route_cost_function(hazard))
@@ -1558,7 +1383,7 @@ class Occupant(MobileAgent):
             if d > WARDEN_VOICE_RADIUS:
                 continue
             if not other.knows_building:
-                other.knows_building = True       # the warden shows them the nearest way out
+                other.knows_building = True       
                 other.path = []
             if other.status == "pre_evacuation" and not other.warned:
                 other.warned = True
@@ -1609,10 +1434,6 @@ class Occupant(MobileAgent):
         self.state = "Congested" if result == "blocked" else "Sweeping"
         return False
 
-    # =================================================================
-    # GROUPS AND THE EVACUATION CHAIR
-    # =================================================================
-
     def _group_active(self):
         """Other members still inside and able to move on their own."""
         if not self.group or self.left_group:
@@ -1654,7 +1475,7 @@ class Occupant(MobileAgent):
         behind = False
         for m in active:
             if m.cell[0] > current[0]:
-                behind = True                 # still on a floor above
+                behind = True                 
             elif m.cell[0] == current[0]:
                 gap = abs(m.cell[1] - current[1]) + abs(m.cell[2] - current[2])
                 if gap > GROUP_GAP and (m.status == "pre_evacuation" or m._remaining() > mine):
@@ -1683,7 +1504,7 @@ class Occupant(MobileAgent):
         """Next step when the exit signs can't be seen: follow someone who is
         heading out and can be seen, otherwise feel along the walls."""
         f, x, y = current
-        sight = max(1.0, self.visibility / 0.5)          # cells
+        sight = max(1.0, self.visibility / 0.5)         
         leaders = [a for a in other_agents
                    if a is not self and a.status == "evacuating" and not a.evacuated
                    and not a.casualty and a.disoriented_timer <= 0.0 and a.path
@@ -1697,7 +1518,6 @@ class Occupant(MobileAgent):
             return min(options, key=lambda c: abs(c[1] - lead.cell[1]) + abs(c[2] - lead.cell[2]))
         self.following = None
         walls = environment.walls
-        # Prefer cells along a wall, and keep going the same way.
         last = getattr(self, "_last_cell", None)
 
         def score(c):
@@ -1724,9 +1544,8 @@ class Occupant(MobileAgent):
             for c in fire)
         v = self.chair_victim
 
-        # ---- Taking someone down in the chair ----
         if v is not None and v.carried_by is self and v.casualty:
-            v.carried_by = None             # died on the way: left for the firefighters
+            v.carried_by = None             
             v.in_chair = False
             self._release_chair()
             self.chair_done = True
@@ -1761,7 +1580,6 @@ class Occupant(MobileAgent):
                 self.mark_evacuated(self.cell)
             return True
 
-        # ---- Going to a wheelchair user at a stair landing ----
         if v is not None:
             if (v.casualty or v.evacuated or v.carried_by is not None
                     or v.escorted_by is not None or not v.awaiting_rescue or danger):
@@ -1793,7 +1611,6 @@ class Occupant(MobileAgent):
             self.state = "Fetching evacuation chair"
             return True
 
-        # ---- Anyone on this floor waiting at a landing? ----
         if danger or current[0] == 0:
             self.chair_done = danger or self.chair_done
             return False
@@ -1811,10 +1628,6 @@ class Occupant(MobileAgent):
         self._show("Getting evacuation chair", 3.0)
         return True
 
-    # =================================================================
-    # MAIN UPDATE
-    # =================================================================
-
     def update(self, dt, environment, hazard, other_agents, occupancy=None):
 
         if self.evacuated or self.casualty:
@@ -1822,11 +1635,9 @@ class Occupant(MobileAgent):
 
         self.time += dt
 
-        # ---- Perception and health (apply to everyone inside) -------
         self.perception_timer -= dt
         if self.in_lift is not None:
-            # In a car: smoke from the shaft at the nearest floor's lobby,
-            # much reduced (closed car), more if the car is stuck.
+
             car = self.in_lift
             system = getattr(environment, "lift_system", None)
             lobby = system.lobby(int(round(car.pos))) if system else []
@@ -1852,7 +1663,6 @@ class Occupant(MobileAgent):
         if self.carried_by is not None:
             carrier = self.carried_by
             if getattr(carrier, "incapacitated", False) or getattr(carrier, "casualty", False):
-                # The warden with the chair collapsed: wait for the firefighters.
                 carrier.chair_victim = None
                 self.carried_by = None
                 self.in_chair = False
@@ -1866,7 +1676,6 @@ class Occupant(MobileAgent):
         if self.incapacitated:
             return
 
-        # ---- Earthquake: drop, cover and hold while it shakes ----------
         self._speed_hazard = hazard
         if hasattr(hazard, "pfa") and self.in_lift is None:
             if self._quake_step(dt, environment, hazard):
@@ -1874,12 +1683,10 @@ class Occupant(MobileAgent):
             if self._help_trapped(dt, environment, hazard, other_agents, occupancy):
                 return
 
-        # ---- Riding in a lift car ------------------------------------
         if self.in_lift is not None:
             self.state = "Stuck in lift" if self.in_lift.stuck else "In lift"
             return
 
-        # ---- Pre-movement -------------------------------------------
         if self.status == "pre_evacuation":
             self.reaction_elapsed += dt
 
@@ -1925,7 +1732,6 @@ class Occupant(MobileAgent):
         self.label_timer = max(0.0, self.label_timer - dt)
         on_floor_cell = self.on_level_cell()
 
-        # ---- Lifts (out of service) and the warden's sweep -------------
         if self.escorted_by is not None:
             if self.elevator_phase in ("going", "waiting"):
                 self.elevator_phase = "done"
@@ -1944,25 +1750,20 @@ class Occupant(MobileAgent):
                                   crowd, current):
                 return
 
-        # ---- Sheltering in place behind a closed door --------------------
         if self.sheltering:
             fire = getattr(hazard, "fire", set())
             fire_close = self.shelter_cell is not None and any(
                 c[0] == current[0] and abs(c[1] - current[1]) + abs(c[2] - current[2]) <= SHELTER_FIRE_LIMIT
                 for c in fire)
             if self.escorted_by is not None or fire_close:
-                self.sheltering = False            # leaving with a firefighter / fire too close
+                self.sheltering = False        
                 if fire_close:
                     self.shelter_cell = None
             else:
-                # Stay put; every few seconds check whether the way out is clear
-                # again (e.g. after the firefighters knocked the fire down).
-                self.replan_timer -= dt
                 if self.replan_timer <= 0 and on_floor_cell:
                     self.replan_timer = REPLAN_INTERVAL * 3
                     self._replan(environment, hazard)
-                    # Earthquake: a route means the jammed door was forced or
-                    # the debris cleared - they leave on their own.
+
                     quake_clear = bool(self.path) and hasattr(hazard, "obstruction")
                     if self.path and (self.status == "evacuating" or quake_clear):
                         self.sheltering = False
@@ -1976,7 +1777,6 @@ class Occupant(MobileAgent):
                     self.state = "Sheltering"
                     return
 
-        # ---- Waiting at a refuge for assisted rescue -----------------
         if self.awaiting_rescue:
             if self.escorted_by is None:
                 self.status = "awaiting_rescue"
@@ -1984,7 +1784,6 @@ class Occupant(MobileAgent):
                 return
             self.awaiting_rescue = False
 
-        # ---- Hesitation (stops briefly, only on a level cell) --------
         if self.escorted_by is None:
             if self.hesitation_timer > 0.0:
                 self.hesitation_timer -= dt
@@ -2000,11 +1799,10 @@ class Occupant(MobileAgent):
                 self.state = "Hesitating"
                 return
 
-        # ---- Disorientation in smoke ---------------------------------
         if self.disoriented_timer > 0.0:
             self.disoriented_timer -= dt
             if self.disoriented_timer <= 0.0:
-                self.path = []           # forces a fresh route
+                self.path = []           
         elif (
             on_floor_cell
             and self.escorted_by is None
@@ -2015,7 +1813,6 @@ class Occupant(MobileAgent):
                 * (DARK_DISORIENTATION_FACTOR if getattr(environment, "power_out", False) else 1.0)
             )
         ):
-            # Can't see the exit signs any more: lost for a few seconds.
             self.disoriented_timer = self.rng.uniform(*DISORIENTATION_DURATION)
             self.path = []
             self.following = None
@@ -2023,7 +1820,6 @@ class Occupant(MobileAgent):
         disoriented = self.disoriented_timer > 0.0
         fire = getattr(hazard, "fire", set())
 
-        # ---- Route planning ------------------------------------------
         if disoriented:
             self.lost_time += dt
             if not self.path and on_floor_cell:
@@ -2038,12 +1834,8 @@ class Occupant(MobileAgent):
                 not environment.is_walkable(normalize_cell(self.path[0]))
                 or normalize_cell(self.path[0]) in fire
             )
-            # A trapped occupant retries on the replan timer only.
             needs_route = not self.path and self.status != "trapped"
 
-            # Normally routes are planned from level ground; someone left on a
-            # stair flight with no route at all plans from there (the stair
-            # links make that safe) instead of staying stuck.
             stranded = not self.path and not on_floor_cell
             if (needs_route or self.replan_timer <= 0 or next_blocked) and (on_floor_cell or stranded):
                 self._replan(environment, hazard)
@@ -2055,7 +1847,7 @@ class Occupant(MobileAgent):
                     self._consider_reroute(environment, hazard)
                 elif leader.exit_choice and leader.exit_choice != self.exit_choice \
                         and not self._wants_refuge():
-                    self.exit_choice = leader.exit_choice      # stay with the group
+                    self.exit_choice = leader.exit_choice      
                     self._replan(environment, hazard)
                 self.reroute_timer = REROUTE_INTERVAL
 
@@ -2071,10 +1863,7 @@ class Occupant(MobileAgent):
             if not disoriented:
                 self.status = "trapped"
                 self.state = "Trapped"
-                # Shelter in place: go to the safest reachable room and wait
-                # there for the firefighters. If no shelter can be found,
-                # refuge rule: step to the adjacent cell with the lowest
-                # hazard (retreat from fire).
+                
                 if self.escorted_by is None and self._update_shelter(
                         environment, hazard, current, on_floor_cell, other_agents):
                     return
@@ -2089,12 +1878,10 @@ class Occupant(MobileAgent):
             self.sheltering = False
             self.shelter_cell = None
 
-        # ---- Keeping together with the group ---------------------------
         if self._group_wait(dt, environment, current, on_floor_cell):
             self.state = "Waiting for group"
             return
 
-        # ---- Occupants force a jammed door / shift debris themselves ----
         if self.escorted_by is None and self.path and hasattr(hazard, "civilian_work"):
             nxt = normalize_cell(self.path[0])
             what = hazard.obstruction(nxt)
@@ -2109,7 +1896,6 @@ class Occupant(MobileAgent):
                     self.replan_timer = REPLAN_INTERVAL
                 return
 
-        # ---- A rescuer clears the way for the person they escort --------
         if self.escorted_by is not None and self.path and hasattr(hazard, "obstruction"):
             nxt = normalize_cell(self.path[0])
             what = hazard.obstruction(nxt)
@@ -2126,7 +1912,6 @@ class Occupant(MobileAgent):
                     ff.forced = getattr(ff, "forced", 0) + 1
                 return
 
-        # ---- Movement -------------------------------------------------
         self._maybe_fall(dt, environment, crowd)
         if self.incapacitated:
             return
@@ -2149,7 +1934,6 @@ class Occupant(MobileAgent):
                 self.path = []
             return
 
-        # ---- Visible behaviour label ----------------------------------
         if result == "blocked":
             self.state = "Congested"
         elif self.status == "trapped":

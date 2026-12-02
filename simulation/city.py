@@ -1,85 +1,50 @@
-"""
-City surroundings: neighbouring buildings, street traffic, pedestrians
-and bystanders who gather to watch the fire.
-
-This is background "life" around the incident. It has its own random
-number generator (derived from the simulation seed), so it is reproducible
-and it never changes the evacuation results.
-
-Modelling assumptions (for the report):
-* Layout (grid units, 1 unit = 0.5 m; the office spans x 0..29, y 0..23):
-  a main street south of the site (y 27.5..33.5), a parallel street to
-  the north, and two avenues to the west and east, with sidewalks.
-* Traffic drives in lanes at 7-11 units/s (13-20 km/h, slow city traffic),
-  keeps a safe gap to the car in front and stops behind it.
-  When the fire brigade is about to arrive the police close the main
-  street in front of the building: cars stop at the closure points and no
-  new cars enter that street (they keep driving on the other streets).
-* Pedestrians walk along the sidewalks at 2.2-3.0 units/s (1.1-1.5 m/s).
-* Bystanders: once the incident is visible (smoke, alarm, sirens), passers-
-  by within sight of the building may stop to watch (probability
-  CURIOSITY), and more people come out of the nearby buildings over time,
-  up to MAX_BYSTANDERS. They gather behind the safety cordon: across the
-  street and at the street corners, never inside the cordon. They stay
-  while the fire is burning or emergency crews are working and slowly
-  leave afterwards.
-"""
 import math
 import random
 
-# ---------------------------------------------------------------------
-# Layout
-# ---------------------------------------------------------------------
 X_MIN, X_MAX = -120.0, 170.0
 Y_MIN, Y_MAX = -80.0, 95.0
 
-MAIN_STREET = (27.5, 33.5)          # y range
-NORTH_STREET = (-26.0, -20.0)       # y range
-WEST_AVENUE = (-60.0, -54.0)        # x range
-EAST_AVENUE = (100.0, 106.0)        # x range
+MAIN_STREET = (27.5, 33.5)          
+NORTH_STREET = (-26.0, -20.0)       
+WEST_AVENUE = (-60.0, -54.0)        
+EAST_AVENUE = (100.0, 106.0)        
 SIDEWALK = 2.0
 
-# Safety cordon around the site (no bystanders inside).
-CORDON = (-36.0, 66.0, -18.0, 26.5)   # x0, x1, y0, y1
-# Main street closure points (police), used once the brigade is near.
+CORDON = (-36.0, 66.0, -18.0, 26.5)   
 CLOSURE_WEST_X = -50.0
-CLOSURE_EAST_X = 112.0              # east of the avenue the trucks come down
+CLOSURE_EAST_X = 112.0              
 
 CAR_SPEED = (7.0, 11.0)
-CAR_GAP = 7.5                       # bumper-to-bumper target gap (units)
-CAR_SPAWN = (2.5, 7.0)              # s between cars per lane
+CAR_GAP = 7.5                      
+CAR_SPAWN = (2.5, 7.0)              
 WALK_SPEED = (2.2, 3.0)
-PED_SPAWN = (3.0, 7.0)              # s between pedestrians per sidewalk
-CURIOSITY = 0.55                    # passer-by stops to watch
+PED_SPAWN = (3.0, 7.0)              
+CURIOSITY = 0.55                    
 MAX_BYSTANDERS = 45
-BYSTANDER_ARRIVAL = (3.0, 8.0)      # s between people coming out to watch
-NOTICE_DELAY = 20.0                 # s after ignition: smoke visible outside
-ALARM_NOTICE = 10.0                 # s after the alarm: bells and evacuees seen
+BYSTANDER_ARRIVAL = (3.0, 8.0)      
+NOTICE_DELAY = 20.0                 
+ALARM_NOTICE = 10.0                 
 
-# Earthquake outdoors (PHIVOLCS: move away from buildings, posts and trees,
-# drop, cover and hold; drivers pull over and stop until it is over; then
-# go to an open area). Values are modelling assumptions.
-QUAKE_OUT_FELT_G = 0.05             # ground shaking people outdoors react to
-QUAKE_OUT_REACT_MEDIAN = 1.5        # s before they react (lognormal) ...
+QUAKE_OUT_FELT_G = 0.05             
+QUAKE_OUT_REACT_MEDIAN = 1.5        
 QUAKE_OUT_REACT_SIGMA = 0.6
-QUAKE_OUT_REACT_MAX = 6.0           # ... capped
-QUAKE_PANIC_SHARE = 0.25            # x panic sensitivity: run a few metres first
-QUAKE_PANIC_RUN = (3.0, 9.0)        # units run before crouching
-# Drivers: notice the shaking after a delay, then brake progressively and
-# pull over; a few brake hard and stop in their lane.
-QUAKE_DRIVER_NOTICE = (0.8, 4.5)    # s
-QUAKE_BRAKE = (2.0, 5.0)            # units/s^2 (1-2.5 m/s^2, normal braking)
-QUAKE_HARD_BRAKE = 9.0              # units/s^2 (panic stop)
-QUAKE_PANIC_DRIVERS = 0.12          # x panic sensitivity
-QUAKE_AWAY_FROM_WALL = 4.0          # units: step this far from a facade first
-QUAKE_RUN_SPEED = 1.8               # x walking speed for those who run
-QUAKE_STAND_UP = (1.5, 5.0)         # s after the shaking before standing up
-QUAKE_TO_OPEN_AREA = 0.5            # passers-by who then go to the open park
-QUAKE_CAR_RESUME = (5.0, 15.0)      # s after the shaking before driving off
-QUAKE_CAR_CAUTION = 0.6             # drive slower afterwards
+QUAKE_OUT_REACT_MAX = 6.0           
+QUAKE_PANIC_SHARE = 0.25            
+QUAKE_PANIC_RUN = (3.0, 9.0)        
+
+QUAKE_DRIVER_NOTICE = (0.8, 4.5)    
+QUAKE_BRAKE = (2.0, 5.0)            
+QUAKE_HARD_BRAKE = 9.0              
+QUAKE_PANIC_DRIVERS = 0.12          
+QUAKE_AWAY_FROM_WALL = 4.0          
+QUAKE_RUN_SPEED = 1.8               
+QUAKE_STAND_UP = (1.5, 5.0)         
+QUAKE_TO_OPEN_AREA = 0.5            
+QUAKE_CAR_RESUME = (5.0, 15.0)      
+QUAKE_CAR_CAUTION = 0.6             
 QUAKE_CAUTION_TIME = 90.0
-NEIGHBOUR_EVACUEES = 70             # people evacuating nearby buildings
-NEIGHBOUR_RATE = (0.4, 1.6)         # s between them (first ~2 minutes)
+NEIGHBOUR_EVACUEES = 70             
+NEIGHBOUR_RATE = (0.4, 1.6)         
 
 CAR_COLOURS = [(60, 90, 160), (170, 40, 40), (220, 220, 225), (40, 40, 46),
                (120, 125, 132), (200, 160, 40), (40, 120, 90), (110, 70, 140),
@@ -115,8 +80,8 @@ def _sidewalks():
     e0, e1 = EAST_AVENUE
     h = SIDEWALK / 2.0
     return [
-        ((X_MIN, m0 - h), (X_MAX, m0 - h)),      # north side of main street
-        ((X_MIN, m1 + h), (X_MAX, m1 + h)),      # south side of main street
+        ((X_MIN, m0 - h), (X_MAX, m0 - h)),      
+        ((X_MIN, m1 + h), (X_MAX, m1 + h)),      
         ((X_MIN, n0 - h), (X_MAX, n0 - h)),
         ((X_MIN, n1 + h), (X_MAX, n1 + h)),
         ((w0 - h, Y_MIN), (w0 - h, Y_MAX)),
@@ -150,18 +115,13 @@ def city_buildings():
     w0, w1 = WEST_AVENUE
     e0, e1 = EAST_AVENUE
     s = SIDEWALK
-    # South of the main street: low shops / houses (do not hide the view).
     row(w1 + s + 1, -6, m1 + s + 1.5, m1 + s + 15, 8, 16)
     row(70, e0 - s - 1, m1 + s + 1.5, m1 + s + 15, 8, 16)
-    # Small park opposite the office (gap in the south row, x -6..70).
-    # Further south: taller blocks.
+
     row(w1 + s + 1, e0 - s - 1, m1 + s + 24, m1 + s + 40, 16, 32)
-    # North of the north street: office towers.
     row(w1 + s + 1, e0 - s - 1, Y_MIN + 6, n0 - s - 2, 24, 48, 14, 24)
-    # Between the north street and the site: the neighbours.
     out.append((w1 + s + 1, -40.0, n1 + s + 1, 8.0, 20.0, (150, 140, 128)))
     out.append((70.0, e0 - s - 1, n1 + s + 1, 20.0, 24.0, (128, 132, 142)))
-    # West of the west avenue and east of the east avenue.
     for ya, yb in ((Y_MIN + 6, n0 - s - 2), (n1 + s + 1, m0 - s - 1),
                    (m1 + s + 1, Y_MAX - 6)):
         row(X_MIN + 4, w0 - s - 1, ya, yb, 12, 36, 12, 22)
@@ -206,14 +166,10 @@ def parked_cars():
                 cars.append(((avenue[1] - 0.2, float(y)), (0.0, 1.0), rng.choice(CAR_COLOURS)))
     return cars
 
-
-# ---------------------------------------------------------------------
-# Moving things
-# ---------------------------------------------------------------------
 class Car:
     def __init__(self, lane, speed, colour):
-        self.lane = lane                 # (name, start, end)
-        self.s = 0.0                     # distance along the lane
+        self.lane = lane                
+        self.s = 0.0                     
         self.speed = speed
         self.v = speed
         self.colour = colour
@@ -221,7 +177,7 @@ class Car:
         self.length = math.hypot(b[0] - a[0], b[1] - a[1])
         self.heading = ((b[0] - a[0]) / self.length, (b[1] - a[1]) / self.length)
         self.done = False
-        self.offset = 0.0                # pulled over towards the kerb
+        self.offset = 0.0               
         self.yielding = False
 
     @property
@@ -239,15 +195,14 @@ class Pedestrian:
         self.route = list(route)
         self.speed = speed
         self.colour = colour
-        self.state = "walking"          # walking / to watch / watching / leaving
+        self.state = "walking"          
         self.watch_spot = None
         self.phone = rng.random() < 0.45
         self.fidget = rng.uniform(0, 6.28)
         self.done = False
-        # Earthquake
-        self.quake = None               # None / react / away / cover / run / freeze / stand
+        self.quake = None               
         self.quake_timer = 0.0
-        self.saved = None               # (state, route) to resume afterwards
+        self.saved = None              
         self.dch = True
 
     @property
@@ -298,7 +253,6 @@ class CityLife:
         self.road_closed = False
         self.peak_bystanders = 0
         self.time = 0.0
-        # Earthquake
         self.quake_was_shaking = False
         self.quake_end_time = None
         self.neighbour_count = 0
@@ -307,24 +261,20 @@ class CityLife:
         self._used_open = set()
         self.dch_share = float(sim.settings.get("eq_dch", 1.0))
         self.panic = float(sim.settings.get("panic_sensitivity", 1.0))
-        # Start with the streets already busy.
         for _ in range(int(40 / 0.25)):
             self._step(0.25, warmup=True)
 
-    # -----------------------------------------------------------------
     def _watch_spots(self):
         """Places behind the cordon from where the building can be seen."""
         spots = []
         m1 = MAIN_STREET[1]
         jitter = random.Random(99)
-        # Across the main street, opposite the building: a crowd several
-        # people deep on the sidewalk and the edge of the park.
+
         for row in range(5):
             y = m1 + 0.8 + row * 1.25
             for i in range(44):
                 x = -22.0 + i * 1.65 + (0.8 if row % 2 else 0.0)
                 spots.append((x + jitter.uniform(-0.35, 0.35), y + jitter.uniform(-0.3, 0.3)))
-        # Groups at the corners of the cordon (west and east).
         for k in range(12):
             dx, dy = (k % 4) * 1.3, (k // 4) * 1.4
             spots.append((CORDON[0] - 2.5 - dx, 9.0 + dy))
@@ -358,14 +308,13 @@ class CityLife:
             dy = max(y0 - y, 0.0, y - y1)
             d = math.hypot(dx, dy)
             if d < QUAKE_AWAY_FROM_WALL and (best is None or d < best[0]):
-                # Away from the nearest side.
                 cx, cy = min(max(x, x0), x1), min(max(y, y0), y1)
                 vx, vy = x - cx, y - cy
                 n = math.hypot(vx, vy) or 1.0
                 best = (d, (x + vx / n * (QUAKE_AWAY_FROM_WALL - d + 0.5),
                             y + vy / n * (QUAKE_AWAY_FROM_WALL - d + 0.5)))
         if best and self.inside_cordon(best[1]):
-            return None                       # never step inside the police cordon
+            return None                       
         return best[1] if best else None
 
     def _quake_people(self, dt, level, shaking):
@@ -383,12 +332,10 @@ class CityLife:
                     p.panicked = rng.random() < min(0.6, QUAKE_PANIC_SHARE * self.panic)
                 elif p.quake == "react":
                     p.quake_timer -= dt
-                    # Until they react, people who were walking keep walking.
                     if p.saved and p.saved[0] in ("walking", "leaving", "to watch") and p.route:
                         p.step(dt)
                     if p.quake_timer <= 0:
                         if p.dch and getattr(p, "panicked", False):
-                            # Panics: runs a few metres (away from walls) first.
                             away = self._near_facade(p.pos)
                             if away is None:
                                 ang = rng.uniform(0, 6.283)
@@ -398,7 +345,6 @@ class CityLife:
                                 p.quake, p.route = "panic", [away]
                                 continue
                         if not p.dch:
-                            # Runs - away from the nearest wall, or on ahead.
                             p.quake = "run"
                             away = self._near_facade(p.pos)
                             if away is None:
@@ -419,7 +365,7 @@ class CityLife:
                         p.quake = "cover"
                 elif p.quake == "run":
                     if not p.route or p.step(dt * QUAKE_RUN_SPEED):
-                        p.quake = "freeze"           # stands bracing until it stops
+                        p.quake = "freeze"          
             else:
                 if p.quake in ("react", "away", "cover", "run", "freeze", "panic"):
                     p.quake = "stand"
@@ -505,7 +451,6 @@ class CityLife:
     def bystanders(self):
         return [p for p in self.pedestrians if p.state in ("to watch", "watching")]
 
-    # -----------------------------------------------------------------
     def update(self, dt):
         self._step(dt)
 
@@ -528,7 +473,6 @@ class CityLife:
             self._quake_people(dt, level, shaking)
             self._neighbours_evacuate(dt)
 
-    # ---- traffic ------------------------------------------------------
     def _update_cars(self, dt):
         rng = self.rng
         for lane in self.lanes:
@@ -536,14 +480,13 @@ class CityLife:
             self._lane_timer[name] -= dt
             closed = self.road_closed and name.startswith("main")
             if getattr(self, "shaking", False):
-                closed = True                     # nobody drives into the shaking
+                closed = True                   
             if self._lane_timer[name] <= 0 and not closed:
                 self._lane_timer[name] = rng.uniform(*CAR_SPAWN)
                 first = [c for c in self.cars if c.lane[0] == name and c.s < CAR_GAP + 6]
                 if not first:
                     self.cars.append(Car(lane, rng.uniform(*CAR_SPEED),
                                          rng.choice(CAR_COLOURS)))
-        # Emergency vehicles with sirens: cars near them pull over and stop.
         sirens = []
         sim = self.sim
         for v in list(getattr(getattr(sim, "brigade", None), "trucks", [])) + \
@@ -556,9 +499,7 @@ class CityLife:
         for c in self.cars:
             x, y = c.pos
             c.yielding = any(math.hypot(x - sx, y - sy) < 28.0 for sx, sy in sirens)
-            # Earthquake: each driver notices after a moment, then brakes
-            # progressively and pulls over (a few panic and stop in lane);
-            # they drive off a little after the shaking ends.
+
             c.quake_brake = 0.0
             if quake_stop:
                 if getattr(c, "quake_notice", None) is None:
@@ -571,7 +512,7 @@ class CityLife:
                     c.quake_brake = c.quake_decel
             elif getattr(c, "quake_notice", None) is not None:
                 if after is not None and sim.elapsed - after < c.quake_wait:
-                    c.quake_brake = c.quake_decel        # still stopped, waiting
+                    c.quake_brake = c.quake_decel        
                 else:
                     c.quake_notice = None
             pull = c.quake_brake > 0 and not getattr(c, "quake_panic", False)
@@ -600,8 +541,7 @@ class CityLife:
                 if c.yielding:
                     target = 0.0
                 if c.quake_brake > 0:
-                    c.v = max(0.0, c.v - c.quake_brake * dt)     # progressive braking
-                    target = min(target, c.v)
+                    c.v = max(0.0, c.v - c.quake_brake * dt)    
                 c.v += (target - c.v) * min(1.0, dt * 2.0)
                 c.s = min(max(c.s, limit), c.s + c.v * dt) if limit >= c.s else c.s
                 if c.s >= c.length - 0.5:
@@ -609,7 +549,6 @@ class CityLife:
                 ahead = c
         self.cars = [c for c in self.cars if not c.done]
 
-    # ---- pedestrians and bystanders -----------------------------------
     def _new_pedestrian(self, start, end, speed=None):
         rng = self.rng
         self._next_id += 1
@@ -620,8 +559,7 @@ class CityLife:
         free = [i for i in range(len(self._spots)) if i not in self._used_spots]
         if not free:
             return None
-        # Best view first (opposite the building, close to the tape), then
-        # closeness; a little randomness so the crowd mixes.
+
         view_x = 15.0
 
         def score(i):
@@ -642,7 +580,6 @@ class CityLife:
         spot_south = sy > m1
         route = []
         if north_side and spot_south:
-            # Cross the main street outside the cordon (police tape).
             cross_x = CORDON[0] - 2.0 if x < (CORDON[0] + CORDON[1]) / 2 else CORDON[1] + 2.0
             route += [(cross_x, y), (cross_x, m1 + 1.0)]
         elif not north_side and not spot_south and sy < m0:
@@ -656,20 +593,18 @@ class CityLife:
         visible = (not warmup) and self.incident_visible()
         active = (not warmup) and self.incident_active()
 
-        # Passers-by on the sidewalks.
         for i, (a, b) in enumerate(self.sidewalks):
             self._walk_timer[i] -= dt
             if self._walk_timer[i] <= 0:
                 self._walk_timer[i] = rng.uniform(*PED_SPAWN)
                 if getattr(self, "shaking", False):
-                    continue          # nobody sets off while the ground shakes
+                    continue          
                 if i == 0 and visible:
-                    continue          # sidewalk in front of the fire is closed
+                    continue          
                 start, end = (a, b) if rng.random() < 0.5 else (b, a)
                 p = self._new_pedestrian(start, end)
                 self.pedestrians.append(p)
 
-        # People coming out of the nearby buildings to watch.
         if visible and active and len(self.bystanders) < MAX_BYSTANDERS:
             self._crowd_timer -= dt
             if self._crowd_timer <= 0:
@@ -684,7 +619,7 @@ class CityLife:
 
         for p in self.pedestrians:
             if p.quake is not None:
-                continue                        # earthquake response (see _quake_people)
+                continue                      
             if p.state == "to open area":
                 if p.step(dt):
                     p.state = "gathered"
@@ -739,7 +674,6 @@ class CityLife:
         end_x = X_MIN if p.pos[0] < 20 else X_MAX
         p.route = [(p.pos[0], y), (end_x, y)]
 
-    # -----------------------------------------------------------------
     def inside_cordon(self, pos):
         x0, x1, y0, y1 = CORDON
         return x0 < pos[0] < x1 and y0 < pos[1] < y1

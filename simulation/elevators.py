@@ -1,79 +1,33 @@
-"""
-Passenger lifts and what they do in a fire.
-
-Modelling assumptions (for the report; cf. ASME A17.1 "firefighters'
-emergency operation", Phase I recall, and elevator shunt-trip practice):
-
-* NORMAL SERVICE (before the alarm): two lift cars run between the floors.
-  They answer calls from people waiting at the lift lobby, take them down
-  to the ground floor and let them out there. When no one calls, the cars
-  move now and then between floors (other building users).
-* FIRE RECALL (Phase I) when the fire alarm sounds, or when the smoke
-  detector in a lift lobby senses smoke: the cars ignore all calls, close
-  their doors, travel non-stop to the recall floor - the ground floor, or
-  the 2nd floor if the ground-floor lift lobby is smoky - and open their
-  doors so anyone inside gets out. They then stay parked with the doors
-  open, out of passenger service. People still waiting upstairs wait in
-  vain, give up and take the stairs (see simulation/agents.py).
-* POWER CUT (shunt trip): if fire reaches the lift shaft (a cell next to
-  the lift doors or lobby), the lift power is cut at once and a moving car
-  stops where it is with its doors shut. Anyone inside is stuck until the
-  firefighters reach the car and free them (LIFT_RELEASE_TIME after the
-  brigade arrives, the car is hand-wound to the nearest floor).
-* POWER FAILURE (night-time power failure setting): same as a power cut,
-  for every car; there is no emergency generator for the lifts.
-* FIREFIGHTER SERVICE (Phase II, setting ff_lift): once the cars are
-  recalled to the ground floor, firefighters may take car 1 (the
-  firefighting lift) with their key to reach an upper floor faster -
-  only while the ground-floor lift lobby is clear of smoke and there is
-  no fire near the shaft on any floor. Following fire-service practice
-  they never ride to a floor on fire: they get out on the floor below and
-  climb the last flight. With nobody aboard the car goes back to the ground
-  floor and waits there with its doors open for the next crew (a crew
-  member sends it back). If the power is cut while they ride, they force
-  the doors and climb out at the nearest floor after FF_ESCAPE_TIME s.
-* SEISMIC OPERATION (earthquake): the seismic switch trips as soon as
-  strong shaking is felt. A moving car stops at the next floor in its
-  direction of travel, opens its doors and lets everyone out; every car then
-  stays out of service with its doors open until inspected (ASME A17.1
-  seismic operation, simplified). If the power fails before a moving car
-  reaches the floor, it stops between floors with its passengers inside.
-* Speed: about one floor per LIFT_FLOOR_TIME seconds; doors take
-  DOOR_TIME to open or close. Capacity LIFT_CAPACITY people.
-
-The lifts have their own random number generator for the idle movements,
-so they never change the random numbers used by the rest of the model.
-"""
 import math
 import random
 
-LIFT_FLOOR_TIME = 4.0          # s per floor (3.5 m at ~1 m/s, compressed)
-DOOR_TIME = 1.5                # s to open or close the doors
-DWELL_TIME = 3.0               # s doors stay open at a stop
+LIFT_FLOOR_TIME = 4.0         
+DOOR_TIME = 1.5               
+DWELL_TIME = 3.0              
 LIFT_CAPACITY = 8
-SMOKE_DETECTOR_LEVEL = 0.10    # lobby smoke detector -> recall
-SHUNT_TRIP_DISTANCE = 1        # fire this close to the shaft cuts the power
-LIFT_RELEASE_TIME = 40.0       # s after the brigade arrives to free a stuck car
-IDLE_TRIP = (6.0, 18.0)        # s between idle trips in normal service
-FF_LOBBY_SMOKE_LIMIT = 0.30    # firefighters do not use the lift above this
-FF_SHAFT_FIRE_DISTANCE = 4     # ... or with fire this close to the shaft
-FF_BOARD_WAIT = 3.0            # s the car waits for more crew before leaving
-FF_ESCAPE_TIME = 10.0          # s for a crew to get out of a stopped car
+SMOKE_DETECTOR_LEVEL = 0.10    
+SHUNT_TRIP_DISTANCE = 1       
+LIFT_RELEASE_TIME = 40.0      
+IDLE_TRIP = (6.0, 18.0)        
+FF_LOBBY_SMOKE_LIMIT = 0.30    
+FF_SHAFT_FIRE_DISTANCE = 4    
+FF_BOARD_WAIT = 3.0           
+FF_ESCAPE_TIME = 10.0          
 
 
 class LiftCar:
     def __init__(self, cid, x, floor):
         self.id = cid
-        self.x = x                    # shaft column (grid x)
-        self.pos = float(floor)       # current height in floors
-        self.target = None            # floor it is travelling to
-        self.door = 0.0               # 0 closed .. 1 open
+        self.x = x                    
+        self.pos = float(floor)       
+        self.target = None           
+        self.door = 0.0               
         self.door_goal = 0.0
         self.dwell = 0.0
         self.passengers = []
         self.idle_timer = 0.0
-        self.stuck = False            # stopped by a power cut
-        self.crew = []                # firefighters aboard (Phase II)
+        self.stuck = False            
+        self.crew = []                
         self.crew_timer = 0.0
 
     @property
@@ -95,18 +49,17 @@ class ElevatorSystem:
                      for i, x in enumerate(xs)]
         for car in self.cars:
             car.idle_timer = self.rng.uniform(*IDLE_TRIP)
-        self.mode = "normal"          # normal / recall / recalled / power cut
+        self.mode = "normal"        
         self.recall_floor = 0
         self.events = []
         self.power = True
         self.power_cut_time = None
         self.cut_reason = None
         self.ff_trips = 0
-        self.ff_unloads = []          # (floor, was it on fire) - for verification
+        self.ff_unloads = []         
         self.ff_car = self.cars[0] if self.cars else None
-        self.seismic = False          # seismic switch tripped (earthquake)
+        self.seismic = False          
 
-    # ---- state ------------------------------------------------------------
     @property
     def in_service(self):
         """True while the lifts still answer calls (normal service)."""
@@ -180,7 +133,6 @@ class ElevatorSystem:
                         return True
         return False
 
-    # ---- update -------------------------------------------------------------
     def update(self, dt):
         if self.mode == "normal":
             detector = any(self._lobby_smoke(f) >= SMOKE_DETECTOR_LEVEL for f in self.lifts)
@@ -258,7 +210,7 @@ class ElevatorSystem:
             car.door = max(car.door_goal, car.door - dt / DOOR_TIME)
         if not self.power:
             return
-        if car.target is not None:                 # travelling
+        if car.target is not None:              
             if car.door > 0.0:
                 car.door_goal = 0.0
                 return
@@ -276,16 +228,16 @@ class ElevatorSystem:
             if floor == 0:
                 car.crew_timer -= dt
                 if car.crew_timer > 0:
-                    return                          # wait a moment for the rest of the crew
+                    return                        
                 self.ff_trips += 1
-            for ff in car.crew:                     # fire may have spread meanwhile
+            for ff in car.crew:                    
                 ff.lift_stop = max(1, self.ff_stop_floor(ff.lift_stop)) \
                     if self.ff_stop_floor(ff.lift_stop) >= 1 else 0
             stops = sorted({ff.lift_stop for ff in car.crew}, key=lambda f: abs(f - car.pos))
             car.target = stops[0]
             return
         if floor != 0:
-            car.target = 0                          # sent back for the next crew
+            car.target = 0                         
 
     def _start_recall(self, reason):
         self.mode = "recall"
@@ -293,7 +245,6 @@ class ElevatorSystem:
         self.recall_floor = 1 if alternate else 0
         where = "2nd floor (smoke in the ground-floor lift lobby)" if alternate else "ground floor"
         self.events.append(f"Lifts in fire recall ({reason}): returning non-stop to the {where}")
-        # A car already travelling elsewhere reverses at once (no stops).
         for car in self.cars:
             if car.target is not None and car.target != self.recall_floor:
                 car.target = self.recall_floor
@@ -314,8 +265,8 @@ class ElevatorSystem:
             if car.floor is not None and car.door > 0.5:
                 if car.crew:
                     self._unload_crew(car, car.floor, everyone=True)
-                car.door_goal = car.door          # doors stay as they are
-                if car.passengers:               # open at a landing: people just walk out
+                car.door_goal = car.door         
+                if car.passengers:              
                     self._unload(car, car.floor)
                 continue
             car.door_goal = car.door
@@ -346,7 +297,6 @@ class ElevatorSystem:
         return calls
 
     def _update_car(self, car, dt):
-        # Doors.
         if car.door < car.door_goal:
             car.door = min(car.door_goal, car.door + dt / DOOR_TIME)
         elif car.door > car.door_goal:
@@ -372,7 +322,7 @@ class ElevatorSystem:
             goal = self.recall_floor
             if car.floor == goal:
                 car.target = None
-                car.door_goal = 1.0              # parked with doors open
+                car.door_goal = 1.0           
                 if car.door >= 1.0 and car.passengers:
                     self._unload(car, goal)
                 if self.mode == "recall" and all(c.floor == goal and c.door >= 1.0 for c in self.cars):
@@ -380,14 +330,12 @@ class ElevatorSystem:
                     floor = "ground floor" if goal == 0 else "2nd floor"
                     self.events.append(f"Lifts parked on the {floor}, doors open: out of service")
                 return
-            # Close the doors first (people inside stay in), then go non-stop.
             car.door_goal = 0.0
             if car.door > 0.0:
                 return
             self._move(car, goal, dt)
             return
 
-        # ---- normal service ----
         if car.floor is not None and car.door > 0.0:
             if car.door >= 1.0:
                 if car.floor == 0 and car.passengers:
@@ -455,7 +403,6 @@ class ElevatorSystem:
         out, self.events = self.events, []
         return out
 
-    # ---- for the 3D view -----------------------------------------------------
     def snapshot(self):
         return [{"x": c.x, "pos": round(c.pos, 3), "door": round(c.door, 2),
                  "n": len(c.passengers), "ff": len(c.crew), "stuck": c.stuck,

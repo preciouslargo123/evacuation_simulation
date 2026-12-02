@@ -12,8 +12,6 @@
 </head>
 <body class="intro">
   <script>
-    // Decide before the first paint whether the intro is shown, so the page
-    // never flashes the controls (or the intro) while it is still loading.
     try { if (localStorage.getItem('intro:skip') === '1') {
       document.body.classList.remove('intro'); document.documentElement.classList.add('skip-intro'); } } catch (e) {}
   </script>

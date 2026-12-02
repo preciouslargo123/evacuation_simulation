@@ -1,87 +1,3 @@
-"""
-Scenario presets and simulation settings.
-
-A run is fully described by one settings dictionary. The dashboard,
-the experiment runner and the verification script all build their
-simulations from these presets, so every experiment is reproducible
-from its settings plus a random seed.
-"""
-
-# -------------------------------------------------
-# DEFAULT SETTINGS
-# -------------------------------------------------
-# hazard               "Fire", "Earthquake" or "Drill" (no hazard)
-# agent_count          number of occupants
-# walking_speed        multiplier on every occupant's walking speed
-# hazard_intensity     fire strength: scales spread AND smoke production
-# fire_spread          extra multiplier on fire spread speed only
-# smoke_amount         extra multiplier on smoke production only
-# fire_origin          key of FIRE_ORIGINS, or a (floor, x, y) cell
-# alarm_delay          seconds before the alarm sounds (occupants with a
-#                      direct smoke/fire cue react earlier)
-# pre_movement_median  median reaction time after the alarm, seconds
-# panic_sensitivity    multiplier on hazard-driven panic (0 = calm)
-# blocked              list of: "west_exit", "east_exit",
-#                      "west_stair", "east_stair"
-# firefighters         number of firefighters dispatched (0 = no brigade)
-# response_time        median seconds from alarm to fire-truck arrival
-#                      (the model's time scale is compressed: real urban
-#                      response is typically 5-8 min, but the simulated
-#                      fire also develops faster than a real one)
-# response_variability spread of the actual arrival time (0 = always on
-#                      time; 0.3 = typically within about -25 % / +35 %)
-# ambulances           number of ambulances dispatched (0 = none)
-# ems_delay            median seconds between the first fire truck and the
-#                      first ambulance (fire crews arrive first at a fire;
-#                      the ambulance follows and stages near the scene)
-# mobility_impaired    fraction of occupants with limited mobility
-#                      (above ground they wait at a stair landing for help)
-# elevator_users       fraction of upper-floor occupants who first walk to
-#                      the lifts out of habit; the lifts are recalled to the
-#                      ground floor on alarm (out of service), so they wait,
-#                      give up and take the stairs
-# fire_wardens         1 = one trained fire warden per floor sweeps the
-#                      rooms and hurries people out; 0 = no wardens
-# sprinklers           1 = automatic sprinklers in rooms and corridors;
-#                      0 = no sprinklers
-# trapped_room         None, or [room name, floor index, n] or
-#                      [room name, floor index, [min, max]]: that many
-#                      occupants start in that room (trapped presets)
-# trapped_max          in every fire scenario, a random number of people
-#                      from 0 to trapped_max start in rooms whose way out
-#                      passes the fire (they may be cut off - or get out)
-# ladder_truck         1 = an aerial ladder truck comes with the second
-#                      fire truck and rescues people through windows
-# groups               fraction of occupants who are in a group (family,
-#                      friends, colleagues) of 2-4 people that gathers
-#                      before leaving and keeps together on the way out
-# power_failure        1 = night-time power failure: the building lights go
-#                      out 30-90 s after the fire starts (wiring damaged);
-#                      only battery emergency lights and exit signs stay on,
-#                      and the lifts lose power
-# ff_lift              1 = firefighters use a recalled lift with their key
-#                      (Phase II) to reach upper floors when it is safe
-# fire_wardens         wardens per floor (0-3); each sweeps part of the floor
-# warden_absence       chance that a given warden is away that day
-# doors_propped        share of the stair fire doors wedged open
-# visitors             share of occupants who are visitors: they only know
-#                      the main (west) entrance they came in by
-# time_of_day          0 = working hours, 1 = lunchtime (half the people in
-#                      the cafeteria), 2 = evening (a quarter of the people,
-#                      wardens more often gone home)
-# eq_peis              earthquake strength at the building, PHIVOLCS
-#                      Earthquake Intensity Scale (PEIS) V-IX
-# eq_duration          seconds of shaking of the main shock
-# eq_aftershocks       1 = felt aftershocks follow (Bath's / Omori's laws)
-# eq_fire              fire after the earthquake: 0 = never, 1 = HAZUS
-#                      ignition chance, 2 = a fire always breaks out
-# eq_warning           1 = earthquake early warning: the alarm sounds a few
-#                      seconds before the strong shaking arrives
-# eq_dch               share of occupants who drop, cover and hold during
-#                      the shaking (the others freeze or try to run out)
-# leave_bodies         1 = the deceased are left where they were found for
-#                      the fire investigators; 0 = recovered to a screened
-#                      holding area outside
 DEFAULT_SETTINGS = {
     "hazard": "Fire",
     "agent_count": 45,
@@ -122,7 +38,6 @@ DEFAULT_SETTINGS = {
     "eq_warning": 0,
 }
 
-# Allowed ranges for the dashboard controls (min, max, step).
 SETTING_RANGES = {
     "agent_count": (10, 100, 5),
     "walking_speed": (0.4, 2.0, 0.1),
@@ -159,9 +74,6 @@ SETTING_RANGES = {
     "eq_warning": (0, 1, 1),
 }
 
-# -------------------------------------------------
-# FIRE ORIGINS  (floor 0 = ground, 1 = 2nd, 2 = 3rd)
-# -------------------------------------------------
 FIRE_ORIGINS = {
     "pantry":     {"label": "3rd floor - Pantry & Copy Room", "cell": (2, 14, 5)},
     "server":     {"label": "3rd floor - Server Room",        "cell": (2, 26, 20)},
@@ -169,23 +81,18 @@ FIRE_ORIGINS = {
     "west_stair": {"label": "2nd floor - West stair landing", "cell": (1, 1, 16)},
     "lobby":      {"label": "Ground floor - Main Lobby",      "cell": (0, 12, 16)},
     "cafeteria":  {"label": "Ground floor - Cafeteria",       "cell": (0, 10, 2)},
-    # A different place every run (chosen with the run's random seed among
-    # furniture in the rooms of all three floors).
+
     "random":     {"label": "Random location (each run)",     "cell": None},
 }
 
-# -------------------------------------------------
-# FIRE SEVERITY LEVELS (the three required experimental scenarios)
-# -------------------------------------------------
+
 SEVERITY_LEVELS = {
     "Low":      {"hazard_intensity": 0.6},
     "Moderate": {"hazard_intensity": 1.0},
     "Severe":   {"hazard_intensity": 2.0},
 }
 
-# -------------------------------------------------
-# SCENARIO PRESETS (shown in the dashboard dropdown)
-# -------------------------------------------------
+
 PRESETS = {
     "Fire - Pantry (3rd floor)": {
         "description": "Baseline: fire in the top-floor pantry.",
@@ -386,8 +293,7 @@ def resolve_origin(origin, environment=None, rng=None):
                 c for c in environment.furniture
                 if environment.room_at(c) is not None
                 and "stair" not in environment.room_at(c).lower())
-            # Half the time: a doorway fire (e.g. a cart or bin in the
-            # corridor just outside a room door), which can cut a room off.
+            
             doorways = []
             for door in sorted(getattr(environment, "doors", ())):
                 f, x, y = door
@@ -409,10 +315,6 @@ def make_simulation(preset=None, seed=None, **overrides):
     return Simulation(settings=build_settings(preset, **overrides), seed=seed)
 
 
-# ---------------------------------------------------------------------
-# SHORT DESCRIPTIONS shown in the dashboard (one line each). The longer
-# text above is kept as "details" for documentation.
-# ---------------------------------------------------------------------
 SHORT_DESCRIPTIONS = {
     "Fire - Pantry (3rd floor)": "Baseline: fire in the top-floor pantry.",
     "Fire - Server Room (3rd floor)": "Fire near the east stair on the top floor.",
@@ -452,11 +354,6 @@ for _name, _preset in PRESETS.items():
     _preset["details"] = _preset["description"]
     _preset["description"] = SHORT_DESCRIPTIONS[_name]
 
-
-# ---------------------------------------------------------------------
-# DASHBOARD MENU: disaster type -> groups -> presets
-# (Only arranges the presets above; every preset appears exactly once.)
-# ---------------------------------------------------------------------
 DISASTER_MENU = [
     ("Fire", [
         ("Where the fire starts", [

@@ -1,177 +1,77 @@
 import math
 import random
-
 import numpy as np
-
 from .base import BaseHazard
 
+FIRE_SOURCE = (2, 14, 5)          
+SOURCE_FUEL = 90.0                
 
-# =====================================================================
-# FIRE AND SMOKE MODEL PARAMETERS
-# ---------------------------------------------------------------------
-# Simplified cellular-automaton fire and a diffusion smoke model for an
-# educational evacuation simulation. These are modelling assumptions,
-# not values from a validated fire-engineering (CFD) model.
-# Grid cell = 0.5 m x 0.5 m. Times are in seconds.
-# "intensity" scales how fast fire spreads and how much smoke it makes.
-# =====================================================================
+FLOOR_FUEL = 70.0                 
+FURNITURE_FUEL_PER_HEALTH = 1.8   
 
-FIRE_SOURCE = (2, 14, 5)          # default origin: 3rd floor pantry
-SOURCE_FUEL = 90.0                # burn time of the ignition source
-
-# Fuel load, expressed as seconds of burning per cell.
-FLOOR_FUEL = 70.0                 # floor finishes, small items
-FURNITURE_FUEL_PER_HEALTH = 1.8   # e.g. desk health 100 -> 180 s
-
-# Ignitability (0..1). Furniture uses the environment's value.
 FLOOR_COMBUSTIBILITY = 0.06
-STAIR_COMBUSTIBILITY = 0.01       # concrete stair flights
+STAIR_COMBUSTIBILITY = 0.01       
 
-# Ignition rate per second = SPREAD_RATE * intensity * combustibility
-#                            * (number of burning neighbours)
 SPREAD_RATE = 0.80
 
-# Vertical fire spread between floors (modelling assumption).
-# Once part of a floor is fully involved (most cells around a point are
-# burning, i.e. a post-flashover room), fire can reach the floor above:
-#   * near the facade: flames leaving broken windows ignite the room
-#     above ("leap-frogging"), the main real-world route;
-#   * elsewhere: through ceiling/slab penetrations, ducts and shafts
-#     (much slower);
-#   * downward: burning debris dropping through openings (slowest).
-# A window (or slab penetration) only fails after the area under it has
-# been fully involved for a while: heat exposure builds up at a rate
-# equal to the severity (hazard intensity x fire-spread setting) and the
-# barrier fails at BREAKTHROUGH. So the delay before the fire changes
-# floor is about BREAKTHROUGH / severity seconds of fully developed fire:
-# ~150 s for a low fire, ~90 s moderate, ~45 s severe.
-# After that, ignition rate per second of the cell above =
-#   VERTICAL_RATE * severity * combustibility(above) * route
 VERTICAL_RATE = 0.25
 BREAKTHROUGH = 90.0
-FULLY_INVOLVED = 6                # of the 9 cells around a point burning
-FACADE_DEPTH = 3                  # cells from the outer wall = window zone
-INTERIOR_ROUTE = 0.12             # slab penetrations vs. window leap-frog
-DOWNWARD_ROUTE = 0.03             # falling debris vs. upward spread (rare)
-DOWNWARD_BREAKTHROUGH = 360.0     # floor openings fail much later than windows
+FULLY_INVOLVED = 6                
+FACADE_DEPTH = 3                  
+INTERIOR_ROUTE = 0.12             
+DOWNWARD_ROUTE = 0.03             
+DOWNWARD_BREAKTHROUGH = 360.0     
 
-# Automatic sprinklers.
-# Heads every 2 m under the ceiling of every room and corridor (not in the
-# stair cores). Each head opens on its own when its heat-sensitive link
-# reaches SPRINKLER_LINK_TEMP:
-#   * the gas reaching a head is the hotter of the room's hot layer (MQH)
-#     and the ceiling jet of the nearest flames (Alpert's correlations:
-#     dT = 16.9 Q^(2/3) / H^(5/3) for r/H <= 0.18, else 5.38 (Q/r)^(2/3) / H;
-#     jet speed u = 0.96 (Q/H)^(1/3) for r/H <= 0.15, else
-#     0.195 Q^(1/3) H^(1/2) / r^(5/6));
-#   * the link heats up with the response time index (RTI) of a
-#     quick-response head (Heskestad & Bill): dT_link/dt = sqrt(u)/RTI
-#     (T_gas - T_link). So heads near a growing fire open first.
-# A zone's system works with probability SPRINKLER_RELIABILITY (NFPA:
-# sprinklers operate in about 9 of 10 fires big enough to open them);
-# otherwise none of its heads spray (closed valve, fault).
-# Each open head wets about 3 x 3 m around it. Sprinklers CONTROL a fire,
-# they do not always put it out: what the open heads can absorb
-# (HEAD_CAPACITY_KW each, assumed) is compared with the heat release of the
-# room fire. If the fire is bigger - because it grew fast, the fire is
-# strong, it had flashed over, or more heads opened than the pipes can
-# supply (DESIGN_HEADS) - water reaches it in proportion only: fewer cells
-# are put out, pre-wetting protects less and the fire can keep spreading.
-# Whether the spray can win also follows the "required vs actual delivered
-# density" idea (RDD/ADD, FM Global): fuel that burns more intensely per
-# m^2 than the system was designed for (DESIGN_HRRPUA) needs more water
-# than arrives, and a strong fire plume pushes the drops away before they
-# reach the fuel (factor 1 / (1 + Q / PLUME_DRIFT_KW)). A "severe" fire
-# (twice the normal heat release per m^2) is therefore often only partly
-# controlled and can keep growing.
-# Burning fuel shielded under desks and shelves (SHIELDED_SHARE of cells)
-# gets only SHIELDED_WATER of the water.
-SPRINKLER_LINK_TEMP = 68.0        # C, ordinary-temperature link
-SPRINKLER_RTI = 50.0              # (m s)^0.5, quick-response head
+SPRINKLER_LINK_TEMP = 68.0        
+SPRINKLER_RTI = 50.0              
 SPRINKLER_RELIABILITY = 0.92
-SPRINKLER_RATE = 0.12             # per burning cell per s, fire fully under control
-HEAD_CAPACITY_KW = 300.0          # fire one open head can control (assumed)
-DESIGN_HRRPUA = 300.0             # kW/m^2 the design density copes with (light hazard, assumed)
-PLUME_DRIFT_KW = 3000.0           # fire size at which half the spray is blown away (assumed)
-FUEL_HRRPUA = 250.0               # kW/m^2 of burning office fuel at strength 1
-DESIGN_HEADS = 12                 # heads the water supply can feed at full flow
-HEAD_WET_RADIUS = 3               # cells (1.5 m) around a head
+SPRINKLER_RATE = 0.12             
+HEAD_CAPACITY_KW = 300.0          
+DESIGN_HRRPUA = 300.0             
+PLUME_DRIFT_KW = 3000.0           
+FUEL_HRRPUA = 250.0               
+DESIGN_HEADS = 12                 
+HEAD_WET_RADIUS = 3               
 SHIELDED_SHARE = 0.2
 SHIELDED_WATER = 0.3
-PREWET_FACTOR = 0.10              # ignition rate of wetted fuel (full control)
+PREWET_FACTOR = 0.10              
 SPRINKLER_SMOKE_FACTOR = 0.5
-SPRINKLER_HEAD_SPACING = 4        # cells (2 m) between heads, for drawing
+SPRINKLER_HEAD_SPACING = 4        
 
-# Furniture next to flames is damaged by heat before it ignites.
-RADIANT_FURNITURE_DAMAGE = 1.5    # health per second per burning neighbour
+RADIANT_FURNITURE_DAMAGE = 1.5    
 
-# Smoke quantity per cell; concentration = min(1, quantity)
-SMOKE_YIELD = 0.25                # added per second in a burning cell
-SMOKE_DIFFUSION = 3.00            # cells^2 per second, same floor
-SMOKE_RISE_RATE = 0.60            # per second, upward through stair cores
-SMOKE_SINK_RATE = 0.05            # per second, downward through stair cores
-SMOKE_LEAKAGE = 0.010             # per second, loss through the envelope
-EXIT_VENTING = 1.50               # per second, loss at open exit doors
-SMOKE_MIN = 0.015                 # below this a cell is reported as clear
+SMOKE_YIELD = 0.25                
+SMOKE_DIFFUSION = 3.00            
+SMOKE_RISE_RATE = 0.60            
+SMOKE_SINK_RATE = 0.05            
+SMOKE_LEAKAGE = 0.010             
+EXIT_VENTING = 1.50               
+SMOKE_MIN = 0.015                 
 
-# Stair cores are protected enclosures with self-closing fire doors:
-# smoke passes a stair door at this fraction of the normal rate.
 STAIR_DOOR_FACTOR = 0.08
-# A room door closed by people sheltering behind it: lets only a little
-# smoke through, and the fire cannot spread through it until it burns
-# through (an ordinary door holds for minutes; DOOR_BURN_THROUGH is the
-# time with fire right next to it, compressed like the rest of the model).
+
 CLOSED_DOOR_FACTOR = 0.05
 DOOR_BURN_THROUGH = 240.0
 
-MAX_SUBSTEP = 0.05                # numerical stability of diffusion
+MAX_SUBSTEP = 0.05                
 
-# --- Room (compartment) temperatures and flashover -------------------
-# Each room, and the corridor of each floor, is a compartment. Its hot
-# upper-layer temperature is estimated with the McCaffrey-Quintiere-
-# Harkleroad (MQH, 1981) correlation for naturally ventilated rooms:
-#     dT = 6.85 * ( Q^2 / (A_o * sqrt(H_o) * h_k * A_T) )^(1/3)      [K]
-#   Q    heat release rate of the burning cells in the room (kW)
-#   A_o  area of the openings (doors, open exits), H_o their height (m)
-#   A_T  inside surface area of the room (floor, ceiling, walls) (m^2)
-#   h_k  effective heat-transfer coefficient of the walls (kW/m^2K)
-# Q is limited by the air the openings can supply (ventilation-controlled
-# fire, Q_max ~ 1500 * A_o * sqrt(H_o) kW). Flashover is taken to occur
-# when the upper layer reaches 600 C (the usual criterion, with 20 kW/m^2
-# at the floor). After flashover all fuel left in the room ignites within
-# seconds and the room is "fully developed" (layer ~900 C while fuel lasts).
-# The correlation is meant for pre-flashover fires; afterwards the fixed
-# fully-developed temperature is used instead.
-HRR_PER_CELL = 62.5        # kW: 250 kW/m^2 (office fire, EN 1991-1-2) x 0.25 m^2 cell
-CEILING_HEIGHT = 3.0       # m
-DOOR_HEIGHT = 2.1          # m
-DOOR_CELL_WIDTH = 0.5      # m (one grid cell)
-WALL_HK = 0.03             # kW/m^2K: gypsum board, k/thickness (assumed)
-VENT_LIMIT = 1500.0        # kW per (A_o sqrt(H_o)), ventilation limit
-AMBIENT_TEMP = 20.0        # C
-FLASHOVER_TEMP = 600.0     # C, upper-layer flashover criterion
+HRR_PER_CELL = 62.5        
+CEILING_HEIGHT = 3.0      
+DOOR_HEIGHT = 2.1          
+DOOR_CELL_WIDTH = 0.5      
+WALL_HK = 0.03             
+VENT_LIMIT = 1500.0        
+AMBIENT_TEMP = 20.0        
+FLASHOVER_TEMP = 600.0     
 FULLY_DEVELOPED_TEMP = 900.0
-FLASHOVER_IGNITION = 0.8   # per s: ignition rate of the room's unburnt fuel
-LAYER_RESPONSE = 6.0       # s: lag of the layer temperature (thermal inertia)
-# Exposure of a person to the layer (no layer height is modelled):
-# standing ~ half the layer's temperature rise, crawling/lying a quarter.
+FLASHOVER_IGNITION = 0.8   
+LAYER_RESPONSE = 6.0       
+
 STANDING_EXPOSURE = 0.5
 LOW_EXPOSURE = 0.25
 
-# --- Windows failing at flashover -------------------------------------
-# When a room with outside windows flashes over, the glass breaks: smoke
-# and flames vent through the facade (smoke inside near the windows is
-# lost at WINDOW_VENTING per second) and flames leaving the windows heat
-# the floor above twice as fast (leap-frogging, WINDOW_LEAPFROG).
 WINDOW_VENTING = 0.8
 WINDOW_LEAPFROG = 2.0
-
-# --- Stair fire doors propped open -------------------------------------
-# Stair doors are self-closing fire doors (smoke passes at
-# STAIR_DOOR_FACTOR). A share of them can be wedged open, as often found in
-# offices: then smoke flows through them freely.
-
-
 
 def alpert_ceiling_jet(q, H, r):
     """Alpert (1972) ceiling jet: gas temperature rise (K) and speed (m/s)
@@ -211,7 +111,7 @@ class FireHazard(BaseHazard):
     ):
         super().__init__(environment)
         self._py_rng = rng if rng is not None else random
-        self.wind = (1, 0)               # kept for compatibility
+        self.wind = (1, 0)               
         self.origin = tuple(origin) if origin is not None else FIRE_SOURCE
         self.spread_multiplier = float(spread_multiplier)
         self.smoke_multiplier = float(smoke_multiplier)
@@ -228,10 +128,6 @@ class FireHazard(BaseHazard):
         self.origin_label = f"{floor_name} - {room.upper()}"
         self._seed()
 
-    # -------------------------------------------------
-    # STATIC FIELDS FROM THE BUILDING
-    # -------------------------------------------------
-
     def _build_static_fields(self):
         env = self.env
         F, W, H = env.floors, env.width, env.height
@@ -242,9 +138,7 @@ class FireHazard(BaseHazard):
         flights = getattr(env, "stair_flights", set())
         staircases = getattr(env, "staircases", set())
 
-        # Air can occupy any non-wall cell (including slab openings).
         self.open = np.zeros(shape, dtype=bool)
-        # Cells that can burn (no wall, not an opening).
         self.burnable = np.zeros(shape, dtype=bool)
         self.stair_core = np.zeros(shape, dtype=bool)
         self.exit_mask = np.zeros(shape, dtype=bool)
@@ -266,7 +160,6 @@ class FireHazard(BaseHazard):
 
         self._flights = flights
 
-        # Fire-door cells at the corridor entrance of each stair core.
         self.stair_door = np.zeros(shape, dtype=bool)
         for core in getattr(env, "stair_cores", []):
             for f in range(F):
@@ -275,14 +168,11 @@ class FireHazard(BaseHazard):
                     if door in getattr(env, "doors", set()):
                         self.stair_door[door] = True
 
-        # Same-floor adjacency between open cells, for 4 directions, and
-        # the smoke-flow weight of each connection (reduced at fire doors).
         self.closed_door = np.zeros(shape, dtype=bool)
         self.door_heat = {}
         self.propped = []
         self._build_smoke_weights()
 
-        # Window zone: burnable cells close to the outer walls.
         d = FACADE_DEPTH
         self.facade = np.zeros(shape, dtype=bool)
         self.facade[:, :d + 1, :] = True
@@ -290,11 +180,9 @@ class FireHazard(BaseHazard):
         self.facade[:, :, :d + 1] = True
         self.facade[:, :, H - 1 - d:] = True
         self.facade &= self.burnable & ~self.stair_core
-        # Vertical fire spread never happens inside the protected stair cores.
         self.vertical_burnable = self.burnable & ~self.stair_core
         self.vertical_route = np.where(self.facade, 1.0, INTERIOR_ROUTE)
 
-        # Sprinkler zones: each room, plus the rest of each floor (corridor).
         self.zone = np.full(shape, -1, dtype=int)
         self.zones = []
         env = self.env
@@ -329,7 +217,6 @@ class FireHazard(BaseHazard):
 
         self._build_compartments()
 
-        # Vertical connection between a stair-core cell and the one above.
         self.vertical = np.zeros(shape, dtype=bool)
         self.vertical[:-1] = (
             self.stair_core[:-1] & self.stair_core[1:]
@@ -375,7 +262,7 @@ class FireHazard(BaseHazard):
         burning = np.bincount(self.zone[inside], minlength=n).astype(float)
         if self.sprinklers_installed and self.wet.any():
             wet = np.bincount(self.zone[inside & self.wet], minlength=n)
-            burning -= 0.5 * wet                       # sprayed fuel releases less heat
+            burning -= 0.5 * wet                       
         self.zone_q = burning * HRR_PER_CELL * self.intensity
         for k, z in enumerate(self.zones):
             if self.flashed[k]:
@@ -442,7 +329,6 @@ class FireHazard(BaseHazard):
         if share <= 0:
             return
         cells = [tuple(int(v) for v in c) for c in np.argwhere(self.stair_door)]
-        # A door can be two cells wide: group neighbouring cells.
         doors = []
         for c in sorted(cells):
             for d in doors:
@@ -506,15 +392,10 @@ class FireHazard(BaseHazard):
         out[:, xs_dst, ys_dst] = arr[:, xs_src, ys_src]
         return out
 
-    # -------------------------------------------------
-    # INITIAL CONDITIONS
-    # -------------------------------------------------
-
     def _seed(self):
         env = self.env
         shape = self.open.shape
 
-        # Reproducible random numbers, seeded from the simulation's RNG.
         self._fire_seed = self._py_rng.randrange(2 ** 32)
         self.rng = np.random.default_rng(self._fire_seed)
 
@@ -536,33 +417,32 @@ class FireHazard(BaseHazard):
         self.burnt_mask = np.zeros(shape, dtype=bool)
         self.smoke_field = np.zeros(shape)
         self.extinguished = set()
-        self.extinguish_time = {}        # cell -> time it was put out (steam)
+        self.extinguish_time = {}        
 
         self.burning[self.origin] = True
         self.fuel[self.origin] = max(self.fuel[self.origin], SOURCE_FUEL)
 
         self.ignition_age = 0.0
-        self.vertical_spread_time = None   # first time fire changed floor
-        self.exposure = np.zeros(shape)    # s of fully developed fire x severity
+        self.vertical_spread_time = None   
+        self.exposure = np.zeros(shape)    
         self.floors_reached = {self.origin[0]}
-        # Sprinklers.
+
         n_zones = len(self.zones)
         self.zone_heat = np.zeros(n_zones)
-        self.zone_state = ["idle"] * n_zones      # idle / active / failed
+        self.zone_state = ["idle"] * n_zones      
         heads = [(h, k) for k, z in enumerate(self.zones) for h in z["heads"]]
         self.head_cells = [h for h, _ in heads]
         self.head_zone = np.array([k for _, k in heads], dtype=int)
         self.head_link = np.full(len(heads), AMBIENT_TEMP)
         self.head_open = np.zeros(len(heads), dtype=bool)
         self.head_xyz = np.array(self.head_cells, dtype=float).reshape(-1, 3)
-        self.zone_control = np.ones(n_zones)       # 0..1 share of the fire the water controls
+        self.zone_control = np.ones(n_zones)       
         self.overwhelm_logged = set()
-        # Own stream (derived from the fire seed) so this draw does not shift
-        # the shared random numbers used by the rest of the run.
+
         srng = np.random.default_rng([self._fire_seed, 101])
         self.shielded = (srng.random(self.open.shape) < SHIELDED_SHARE) & self.burnable
         self.wet = np.zeros(shape, dtype=bool)
-        self.sprinkler_out = set()                # cells put out by sprinklers
+        self.sprinkler_out = set()                
         self.sprinkler_events = []
         self.sprinkler_activations = 0
         self.layer_temp = np.full(n_zones, AMBIENT_TEMP)
@@ -581,10 +461,6 @@ class FireHazard(BaseHazard):
     def reset(self):
         super().reset()
         self._seed()
-
-    # -------------------------------------------------
-    # UPDATE
-    # -------------------------------------------------
 
     def update(self, dt):
         super().update(dt)
@@ -631,8 +507,8 @@ class FireHazard(BaseHazard):
         collapse = np.where(failed & (self.exposure >= DOWNWARD_BREAKTHROUGH), 1.0, 0.0)
 
         drive = np.zeros(self.burning.shape)
-        drive[1:] += source[:-1]                         # from the floor below
-        drive[:-1] += DOWNWARD_ROUTE * collapse[1:]      # debris from above
+        drive[1:] += source[:-1]                         
+        drive[:-1] += DOWNWARD_ROUTE * collapse[1:]      
         rate = (VERTICAL_RATE * severity * drive * self.vertical_route
                 * self.combustibility)
         target = (self.vertical_burnable & ~self.burning & ~self.burnt_mask
@@ -651,7 +527,6 @@ class FireHazard(BaseHazard):
         env = self.env
         neighbours = self._burning_neighbours()
 
-        # --- Ignition of unburnt cells next to flames ---
         candidates = (
             ~self.burning & ~self.burnt_mask & self.burnable
             & (neighbours > 0) & (self.fuel > 0)
@@ -673,7 +548,6 @@ class FireHazard(BaseHazard):
         ignite = candidates & (self.rng.random(self.open.shape) < probability)
         ignite |= self._vertical_ignition(dt)
         if self.flashed.any():
-            # Flashover: all remaining fuel in the room ignites within seconds.
             in_flashed = self.flashed[np.maximum(self.zone, 0)] & (self.zone >= 0)
             fresh = (~self.burning & ~self.burnt_mask & self.burnable & (self.fuel > 0)
                      & in_flashed & ~self.closed_door)
@@ -682,7 +556,6 @@ class FireHazard(BaseHazard):
                 ignite |= fresh & (self.rng.random(self.open.shape) < p)
         self.burning |= ignite
 
-        # --- Heat damage to furniture next to flames (not yet burning) ---
         for f, x, y in zip(*np.nonzero(candidates)):
             cell = (int(f), int(x), int(y))
             if cell in env.furniture:
@@ -691,13 +564,11 @@ class FireHazard(BaseHazard):
                     RADIANT_FURNITURE_DAMAGE * int(neighbours[f, x, y]) * dt
                 )
 
-        # --- Burning cells consume fuel and damage their furniture ---
         max_health = getattr(env, "furniture_max_health", {})
         for f, x, y in zip(*np.nonzero(self.burning)):
             cell = (int(f), int(x), int(y))
             if cell in env.furniture:
                 env.ignite_furniture(cell)
-                # Damage rate chosen so the item is destroyed as its fuel runs out.
                 burn_time = FURNITURE_FUEL_PER_HEALTH * max_health.get(cell, 80.0)
                 env.damage_furniture(
                     cell, max_health.get(cell, 80.0) / max(1.0, burn_time) * dt
@@ -711,7 +582,7 @@ class FireHazard(BaseHazard):
             for f, x, y in zip(*np.nonzero(out)):
                 cell = (int(f), int(x), int(y))
                 if cell in env.furniture:
-                    env.damage_furniture(cell, 1e9)   # ensure destroyed
+                    env.damage_furniture(cell, 1e9)   
 
     def _build_smoke_weights(self):
         self._dirs = []
@@ -766,10 +637,10 @@ class FireHazard(BaseHazard):
                     continue
                 d = np.sqrt(((self.head_xyz[heads_f, None, 1:] - fire_f[None, :, :]) ** 2).sum(-1))
                 nearest = d.argmin(1)
-                r = np.maximum(d[np.arange(len(heads_f)), nearest] * DOOR_CELL_WIDTH, 0.1)   # m
+                r = np.maximum(d[np.arange(len(heads_f)), nearest] * DOOR_CELL_WIDTH, 0.1)  
                 fz = self.zone[f, fire_f[nearest, 0].astype(int), fire_f[nearest, 1].astype(int)]
                 q = np.maximum(q_zone[np.maximum(fz, 0)], HRR_PER_CELL * self.intensity)
-                same = fz == self.head_zone[heads_f]          # walls stop the ceiling jet
+                same = fz == self.head_zone[heads_f]          
                 H = CEILING_HEIGHT
                 dT_jet, u = alpert_ceiling_jet(q, H, r)
                 layer = self.layer_temp[self.head_zone[heads_f]]
@@ -779,7 +650,6 @@ class FireHazard(BaseHazard):
                 link += np.sqrt(u) / SPRINKLER_RTI * np.maximum(t_gas - link, 0.0) * dt
                 self.head_link[heads_f] = link
         elif idle.any():
-            # No flames: the links still follow the hot layer (if any).
             layer = self.layer_temp[self.head_zone]
             self.head_link += np.sqrt(0.3) / SPRINKLER_RTI * np.maximum(layer - self.head_link, 0) * dt
 
@@ -809,12 +679,11 @@ class FireHazard(BaseHazard):
                 y0, y1 = max(0, y - HEAD_WET_RADIUS), min(Hh, y + HEAD_WET_RADIUS + 1)
                 self.wet[f, x0:x1, y0:y1] |= self.zone[f, x0:x1, y0:y1] == k
 
-        # How much of each room fire the open, working heads can control.
         spraying = self.head_open & np.array([self.zone_state[k] == "active" for k in self.head_zone])
         total = int(spraying.sum())
         if total == 0:
             return
-        supply = min(1.0, DESIGN_HEADS / total)          # pressure drops with too many heads
+        supply = min(1.0, DESIGN_HEADS / total)          
         per_zone = np.bincount(self.head_zone[spraying], minlength=len(self.zones)) * supply
         demand = np.maximum(self.zone_q, 1.0)
         enough_water = np.minimum(1.0, per_zone * HEAD_CAPACITY_KW / demand)
@@ -862,7 +731,6 @@ class FireHazard(BaseHazard):
     def _step_smoke(self, dt):
         s = self.smoke_field
 
-        # Production in burning cells (less where sprinklers are spraying).
         produce = SMOKE_YIELD * self.intensity * self.smoke_multiplier * dt
         if self.sprinklers_installed and self.wet.any():
             s += np.where(self.burning, np.where(self.wet, produce * SPRINKLER_SMOKE_FACTOR,
@@ -870,14 +738,12 @@ class FireHazard(BaseHazard):
         else:
             s[self.burning] += produce
 
-        # Horizontal diffusion between adjacent open cells (conservative).
         delta = np.zeros_like(s)
         for (dx, dy, _), weight in zip(self._dirs, self._smoke_weights):
             neighbour = self._shift(s, dx, dy, 0.0)
             delta += weight * (neighbour - s)
         s += SMOKE_DIFFUSION * dt * delta
 
-        # Buoyant vertical transport through stair cores (conservative).
         if s.shape[0] > 1:
             lower = s[:-1]
             upper = s[1:]
@@ -886,7 +752,6 @@ class FireHazard(BaseHazard):
             s[:-1] += down - up
             s[1:] += up - down
 
-        # Losses: envelope leakage and venting at open exits.
         s *= (1.0 - SMOKE_LEAKAGE * dt)
         s[self.exit_mask] *= max(0.0, 1.0 - EXIT_VENTING * dt)
         if self.window_vent.any():
@@ -895,10 +760,6 @@ class FireHazard(BaseHazard):
         np.maximum(s, 0.0, out=s)
         s[~self.open] = 0.0
 
-    # -------------------------------------------------
-    # OUTPUTS
-    # -------------------------------------------------
-
     def _export(self):
         self.fire = {
             (int(f), int(x), int(y)) for f, x, y in zip(*np.nonzero(self.burning))
@@ -906,8 +767,7 @@ class FireHazard(BaseHazard):
         self.burnt = {
             (int(f), int(x), int(y)) for f, x, y in zip(*np.nonzero(self.burnt_mask))
         }
-        # The field stores smoke quantity; occupants and the renderer use
-        # the concentration, capped at 1.0 (= dense smoke).
+
         idx = np.nonzero(self.smoke_field > SMOKE_MIN)
         values = np.minimum(self.smoke_field[idx], 1.0)
         self.smoke = {

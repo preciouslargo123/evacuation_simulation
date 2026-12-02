@@ -1,57 +1,3 @@
-"""
-Fire brigade response: dispatch, size-up, tactics, rescue, suppression,
-search and recovery.
-
-The sequence follows standard fireground practice (simplified):
-
-  1. Alarm -> dispatch. Travel time varies from run to run (lognormal
-     factor around the median response time); a second truck follows
-     a few seconds to tens of seconds later.
-  2. SIZE-UP on arrival: how big is the fire, and is anyone known to be
-     trapped? Three tactical modes:
-       OFFENSIVE  small fire: crews go inside, attack the fire and search.
-       DEFENSIVE  large fire, nobody known trapped: nobody enters; hoses
-                  are used from outside (through windows, aerial ladder for
-                  upper floors) until the fire is knocked down.
-       RESCUE     large fire, people trapped or unaccounted for (the fire
-                  warden's headcount at the assembly points is short): the
-                  search & rescue crew RUNS in to get them while the hose
-                  crew attacks from outside.
-     When the fire is knocked down (few cells burning) or the exterior
-     attack has run for DEFENSIVE_MAX seconds, the mode becomes OFFENSIVE.
-  3. Interior attack and PRIMARY SEARCH: every room, corridor section and
-     stair landing is checked, fire floor and floor above first. Entering a
-     room clears it: anyone in that room is found.
-  4. SECONDARY SEARCH: once the fire is out and the primary search is done,
-     any casualty not yet recovered is located and brought out.
-  5. Crew returns to the trucks: operation complete.
-
-CREW ROLES (the work is divided, as on a real fireground):
-  * COMMAND  incident commander - stays outside at the command post and
-             directs the operation (first truck; from 5 firefighters).
-  * PUMP     pump operator - stays at the first truck and supplies water
-             to the hose lines (from 6 firefighters).
-  * HOSE     attack crew - takes hose lines to the fire (inside, or from
-             outside in defensive mode). Only rescues someone when no search
-             crew is available.
-  * SEARCH   search & rescue crew (second truck) - searches rooms, rescues
-             and brings out people, recovers casualties. Does not fight the
-             fire while there is still someone to find.
-  With few firefighters the roles that matter most are filled first
-  (hose, then search).
-
-Modelling assumptions (for the report):
-* Firefighters wear breathing apparatus and protective gear: no smoke or
-  heat dose, not slowed by smoke.
-* People can only be rescued once located: trapped occupants and those
-  at a stair-landing refuge can call for help; anyone who collapsed must
-  be found by searching.
-* Exterior streams reach burning cells within EXTERIOR_REACH cells of the
-  firefighter's position on any floor (an elevated stream is assumed for
-  upper floors) and are less effective than an interior attack.
-* Outside the building, people and vehicles move along straight waypoints
-  around the building footprint (the street is not part of the grid).
-"""
 import math
 
 from algorithms.pathfinding import astar
@@ -59,79 +5,70 @@ from simulation.agents import MobileAgent, normalize_cell
 from hazards.earthquake import (FORCE_DOOR_TIME, CLEAR_DEBRIS_TIME, EXTRICATE_TIME,
                                 QUAKE_RESPONSE_FACTOR)
 
-# Movement
-FIREFIGHTER_SPEED = 2.6          # cells/s (1.3 m/s, walking in full gear)
-OUTSIDE_WALK_SPEED = 3.0         # cells/s on open ground outside
-RUN_SPEED = 3.2                  # rescue team running in (1.6 m/s)
-CARRY_SPEED_FACTOR = 0.55        # carrying a person
-FF_STAIR_CLIMB_FACTOR = 0.55     # climbing stairs in full gear with equipment (assumed)
-TRUCK_SPEED = 14.0               # cells/s through the city (25 km/h, visual)
 
-# Suppression
-SUPPRESSION_RANGE = 7            # interior hose stream: cells (3.5 m), same
-                                 # floor, needs a clear line of sight
-SUPPRESSION_RATE = 0.9           # interior: extinguish rate per cell per s
-SUPPRESSION_MAX_CELLS = 8        # cells one interior stream works at once
-EXTERIOR_REACH = 8               # exterior stream reach (cells, plan view)
-EXTERIOR_RATE = 0.35             # exterior: extinguish rate per cell per s
-# Water supply and how much fire one stream can control (assumptions):
-# * no water until the pump operator has the pump running and the lines
-#   charged (PUMP_PRIME_TIME after reaching the pump), or - with no pump
-#   operator - TANK_WATER_DELAY after the first truck arrives;
-# * a 470 L/min hand line absorbs about 6 MW (a third of the water fully
-#   turning to steam), an exterior stream about 15 MW. Against a bigger
-#   room fire the extinguishing rate falls in proportion, so a fully
-#   developed room takes much longer to control than a small fire.
+FIREFIGHTER_SPEED = 2.6
+OUTSIDE_WALK_SPEED = 3.0
+RUN_SPEED = 3.2
+CARRY_SPEED_FACTOR = 0.55
+FF_STAIR_CLIMB_FACTOR = 0.55
+TRUCK_SPEED = 14.0
+
+
+SUPPRESSION_RANGE = 7
+
+SUPPRESSION_RATE = 0.9
+SUPPRESSION_MAX_CELLS = 8
+EXTERIOR_REACH = 8
+EXTERIOR_RATE = 0.35
+
+
 PUMP_PRIME_TIME = 15.0
 TANK_WATER_DELAY = 40.0
 HOSE_CAPACITY_KW = 6000.0
 EXTERIOR_CAPACITY_KW = 15000.0
-EXTERIOR_MAX_CELLS = 6           # cells one exterior stream works at once
-FIRE_PATH_COST = 6.0             # route cost of a burning cell
+EXTERIOR_MAX_CELLS = 6
+FIRE_PATH_COST = 6.0
 
-# Tactics
-BIG_FIRE = 60                    # burning cells: too large to enter
-SAFE_ENTRY = 25                  # burning cells: knocked down, enter
-DEFENSIVE_MAX = 120.0            # s of exterior attack before entering anyway
+
+BIG_FIRE = 60
+SAFE_ENTRY = 25
+DEFENSIVE_MAX = 120.0
 SIZE_UP_INTERVAL = 2.0
 
-# Search
-SEE_RANGE = 4                    # cells: people this close are found
-ROOM_SIGHT = 9                   # cells: people in the same room are found
-SEARCH_RADIUS = 2.5              # cells: a search point counts as checked
+
+SEE_RANGE = 4
+ROOM_SIGHT = 9
+SEARCH_RADIUS = 2.5
 TASK_INTERVAL = 1.0
 
-# Fleet and site layout (grid units; the building spans x 0..29, y 0..23)
+
 FIREFIGHTERS_PER_TRUCK = 4
 SECOND_TRUCK_DELAY = (4.0, 30.0)
 ROAD_Y = 30.0
-ROAD_START_X = 103.0             # emergency vehicles come down the east avenue
-AVENUE_START_Y = -80.0           # ... from the north edge of the map
+ROAD_START_X = 103.0
+AVENUE_START_Y = -80.0
 TRUCK_SPOTS = [(-7.0, 15.0), (36.0, 15.0), (14.5, 28.0)]
 AMBULANCE_SPOT = (-14.0, 19.0)
-# Holding area for the deceased: behind the building (north-west), screened,
-# and well away from the assembly point, triage and ambulances, out of
-# sight of evacuees and bystanders. Bodies are laid side by side, not piled.
-HOLDING_SETUP_TIME = 40.0                        # s to put up the screens (assumed)
-HOLDING_RECT = (-28.0, -14.0, -17.0, -3.0)       # x0, x1, y0, y1
-CASUALTY_AREA = (-21.0, -10.0)                   # centre (for the sign)
+
+
+HOLDING_SETUP_TIME = 40.0
+HOLDING_RECT = (-28.0, -14.0, -17.0, -3.0)
+CASUALTY_AREA = (-21.0, -10.0)
 HOLDING_COLS = 6
-HOLDING_COL_GAP = 1.9                            # across the bodies
-HOLDING_ROW_GAP = 4.3                            # along the bodies (a body is ~3.3 long)
+HOLDING_COL_GAP = 1.9
+HOLDING_ROW_GAP = 4.3
 
 
 def holding_spot(n):
-    """Place for the n-th recovered body: rows of HOLDING_COLS, side by side."""
     x0, x1, y0, y1 = HOLDING_RECT
     rows = max(1, int((y1 - y0 - 1.0) // HOLDING_ROW_GAP))
     col, row = n % HOLDING_COLS, (n // HOLDING_COLS) % rows
-    layer = n // (HOLDING_COLS * rows)            # more bodies than spaces: offset
+    layer = n // (HOLDING_COLS * rows)
     return [x0 + 1.6 + col * HOLDING_COL_GAP + 0.9 * layer,
             y0 + 2.5 + row * HOLDING_ROW_GAP]
 
 
 def _route_point(route, distance):
-    """Position after travelling `distance` along a polyline."""
     for (x0, y0), (x1, y1) in zip(route, route[1:]):
         seg = math.hypot(x1 - x0, y1 - y0)
         if distance <= seg:
@@ -150,8 +87,6 @@ def _route_length(route):
 
 
 def outside_route(env, a, b):
-    """Waypoints from a to b (grid units, outside) that go around the
-    building footprint instead of through it."""
     x0, y0, x1, y1 = -2.5, -2.5, env.width + 1.5, env.height + 1.5
     bx0, by0, bx1, by1 = -0.6, -0.6, env.width - 0.4, env.height - 0.4
 
@@ -170,8 +105,6 @@ def outside_route(env, a, b):
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
     def ring_side(p):
-        """Side of the ring a point belongs to: 0 north, 1 east, 2 south,
-        3 west. Points outside the ring use the side they are beyond."""
         beyond = [y0 - p[1], p[0] - x1, p[1] - y1, x0 - p[0]]
         if max(beyond) > 0:
             return beyond.index(max(beyond))
@@ -193,7 +126,6 @@ def outside_route(env, a, b):
 
 
 class Vehicle:
-    """A fire truck or ambulance driving along a fixed route (visual)."""
 
     def __init__(self, kind, route, arrival_time):
         self.kind = kind
@@ -218,7 +150,7 @@ class Vehicle:
 
 
 class Firefighter(MobileAgent):
-    uses_capacity = False      # firefighters squeeze past occupants
+    uses_capacity = False
 
     ROLE_LABELS = {"attack": "HOSE", "search": "SEARCH", "command": "COMMAND",
                    "pump": "PUMP"}
@@ -226,15 +158,15 @@ class Firefighter(MobileAgent):
     def __init__(self, ff_id, truck, role, start_pos):
         self.id = ff_id
         self.truck = truck
-        self.role = role                 # "attack", "search", "command", "pump"
-        self.rescue_team = role == "search"   # may run in during RESCUE mode
-        self.support = role in ("command", "pump")   # never enter the building
+        self.role = role
+        self.rescue_team = role == "search"
+        self.support = role in ("command", "pump")
         self.inside = False
         self.done = False
         self.outside_pos = start_pos
         self.outside_route = [start_pos, start_pos]
         self.outside_progress = 0.0
-        self.outside_purpose = None      # "enter", "exterior", "return"
+        self.outside_purpose = None
         self.exterior_spot = None
         self.reposition_timer = 0.0
         self.entry_exit = None
@@ -245,33 +177,32 @@ class Firefighter(MobileAgent):
         self.distance_travelled = 0.0
 
         self.state = "Deploying"
-        self.task = None     # ("rescue", occ) ("fire", cell) ("search", cell)
-                             # ("recover", body) ("leave", None)
+        self.task = None
+
         self.carrying = None
         self.escorting = None
         self.task_timer = 0.0
         self.replan_timer = 0.0
-        self.spraying = None             # cell being sprayed (for drawing)
-        self._hose_job = False           # a search crew reassigned to the fire
-        self._blocked = False            # fire on the path ahead
+        self.spraying = None
+        self._hose_job = False
+        self._blocked = False
         self.running = False
         self.rescues = 0
         self.recoveries = 0
-        self.forced = 0                 # jammed doors forced / debris cleared
+        self.forced = 0
         self.work_timer = 0.0
         self.covering = False
         self.extinguished = 0
-        # Firefighting lift (Phase II)
+
         self.in_lift = None
-        self.lift_stop = None            # floor to get out at
-        self.lift_plan = None            # (task, stop floor) while walking to the lift
-        self._lift_checked = None        # task already checked for a lift ride
+        self.lift_stop = None
+        self.lift_plan = None
+        self._lift_checked = None
         self.lift_rides = 0
         self.counterflow_time = 0.0
 
     @property
     def ascending(self):
-        """Going up the stairs (for the counterflow rule)."""
         if self.carrying is not None or self.escorting is not None or self.task is None:
             return False
         kind, target = self.task
@@ -291,7 +222,7 @@ class Firefighter(MobileAgent):
         self.path = []
         self.replan_timer = 0.0
 
-    # ---- Phase II lift use -------------------------------------------
+
     def _task_cell(self):
         if self.task is None:
             return None
@@ -307,7 +238,6 @@ class Firefighter(MobileAgent):
         return (kind, target if isinstance(target, tuple) else id(target))
 
     def _use_lift(self, dt, sim, brigade, speed):
-        """Ride the firefighting lift to an upper floor. True while busy with it."""
         lifts = getattr(sim, "lifts", None)
         env, hazard = sim.environment, sim.hazard
         if lifts is None:
@@ -320,8 +250,8 @@ class Firefighter(MobileAgent):
         if self.lift_plan is not None:
             key, stop = self.lift_plan
             if key != self._task_key():
-                # New task (the crew re-plans every second): keep going to the
-                # lift as long as the work is still upstairs.
+
+
                 target = self._task_cell()
                 stop = lifts.ff_stop_floor(target[0]) if target is not None else 0
                 self.lift_plan = (self._task_key(), stop) if stop >= 1 else None
@@ -343,7 +273,7 @@ class Firefighter(MobileAgent):
             self._goto(dt, env, hazard, [lobby], speed)
             return True
 
-        # Decide once per task whether the lift is quicker than the stairs.
+
         if not int(sim.settings.get("ff_lift", 0)) or self.carrying is not None \
                 or self.escorting is not None or self.task is None:
             return False
@@ -382,7 +312,7 @@ class Firefighter(MobileAgent):
             return True
         return False
 
-    # -----------------------------------------------------------------
+
     def _cost(self, hazard):
         fire = getattr(hazard, "fire", set())
 
@@ -392,7 +322,6 @@ class Firefighter(MobileAgent):
         return cost
 
     def _line_of_sight(self, env, a, b):
-        """True if no wall lies on the straight line between two cells."""
         f, x0, y0 = a
         _, x1, y1 = b
         n = max(abs(x1 - x0), abs(y1 - y0))
@@ -404,7 +333,6 @@ class Firefighter(MobileAgent):
         return True
 
     def _suppress(self, dt, hazard, rng, env):
-        """Interior hose stream: burning cells in reach and in sight."""
         self.spraying = None
         if not self.on_level_cell() or (self.role != "attack" and not self._hose_job
                                         and not self._blocked):
@@ -424,7 +352,7 @@ class Firefighter(MobileAgent):
             return
         if not getattr(self, "_water", True):
             self.waiting_water = True
-            return                       # hose line not charged yet
+            return
         self.waiting_water = False
         self.spraying = targets[0]
         p = 1.0 - math.exp(-SUPPRESSION_RATE * self._capacity(hazard, targets[0], HOSE_CAPACITY_KW) * dt)
@@ -433,7 +361,6 @@ class Firefighter(MobileAgent):
                 self.extinguished += 1
 
     def _capacity(self, hazard, cell, per_stream):
-        """0..1: share of the room fire the streams on it can absorb."""
         if not hasattr(hazard, "room_hrr"):
             return 1.0
         q = hazard.room_hrr(cell)
@@ -444,7 +371,6 @@ class Firefighter(MobileAgent):
         return min(1.0, streams * per_stream / q)
 
     def _suppress_exterior(self, dt, hazard, rng):
-        """Exterior stream from outside the building (any floor)."""
         self.spraying = None
         sx, sy = self.outside_pos
         fire = list(getattr(hazard, "fire", ()))
@@ -465,13 +391,12 @@ class Firefighter(MobileAgent):
         return True
 
     def _goto(self, dt, env, hazard, goals, speed, force_replan=False):
-        """Plan (periodically) and move towards goal cells."""
         fire = getattr(hazard, "fire", set())
         self.replan_timer -= dt
         if (force_replan or not self.path or self.replan_timer <= 0) \
                 and self.on_level_cell():
-            # Earthquake: rescuers plan through jammed doors and debris -
-            # they force or clear them when they get there.
+
+
             env.rescuer_pass = True
             try:
                 self.path = astar(self.cell, goals, env, self._cost(hazard))
@@ -482,7 +407,7 @@ class Firefighter(MobileAgent):
             return None
         nxt = normalize_cell(self.path[0])
         if nxt in fire:
-            self._blocked = True           # spray the way clear first
+            self._blocked = True
             return "blocked_by_fire"
         self._blocked = False
         obstruction = hazard.obstruction(nxt) if hasattr(hazard, "obstruction") else None
@@ -509,13 +434,13 @@ class Firefighter(MobileAgent):
         self.outside_progress = 0.0
         self.outside_purpose = purpose
 
-    # -----------------------------------------------------------------
+
     def update(self, dt, sim, brigade):
         env, hazard = sim.environment, sim.hazard
         self._water = brigade.water_on
         self._hoses = brigade.hoses_in_zone
         self.waiting_water = False
-        # Earthquake aftershock: stop and take cover until it passes.
+
         if hasattr(hazard, "pfa"):
             g = hazard.pfa(self.cell[0]) if self.inside else hazard.ground_level()[0]
             self.covering = g >= 0.05
@@ -530,8 +455,8 @@ class Firefighter(MobileAgent):
         if self.in_lift is not None:
             self._use_lift(dt, sim, brigade, speed)
             return
-        # Climbing in full gear is slow; people coming down the stair (counterflow)
-        # slow a climbing crew further.
+
+
         if self.ascending and self.cell in getattr(env, "stair_flights", ()):
             speed *= FF_STAIR_CLIMB_FACTOR
             f, x, y = self.cell
@@ -544,12 +469,12 @@ class Firefighter(MobileAgent):
         self._hose_job = self.task is not None and self.task[0] == "fire"
         self._suppress(dt, hazard, sim.rng, env)
 
-        # ---- Carrying a person (alive) or a body out -----------------
+
         if self.carrying is not None:
             victim = self.carrying
             recovering = self.task is not None and self.task[0] == "recover"
             if victim.casualty and not recovering:
-                victim.carried_by = None       # died on the way: leave for now
+                victim.carried_by = None
                 self.carrying = None
                 brigade.release(victim)
                 brigade.found.add(victim.id)
@@ -575,7 +500,7 @@ class Firefighter(MobileAgent):
                     self.path = []
                 return
 
-        # ---- Escorting a trapped person -------------------------------
+
         if self.escorting is not None:
             victim = self.escorting
             if victim.evacuated or victim.casualty or victim.incapacitated:
@@ -594,7 +519,7 @@ class Firefighter(MobileAgent):
                     self._goto(dt, env, hazard, [victim.cell], speed)
                 return
 
-        # ---- Choose a task ------------------------------------------
+
         self.task_timer -= dt
         if self.task_timer <= 0 or self.task is None or not self._task_valid(sim, brigade):
             self.task_timer = TASK_INTERVAL
@@ -617,11 +542,11 @@ class Firefighter(MobileAgent):
                     victim.carried_by = self
                     self.carrying = victim
                     self.state = "Recovering"
-                    victim.cell = self.cell           # picked up: same cell from now on
+                    victim.cell = self.cell
                     victim.position = list(self.position)
                     return
                 elif getattr(victim, "pinned", False):
-                    # Trapped under debris: free them first.
+
                     self.work_timer = getattr(self, "work_timer", 0.0) + dt
                     self.state = "Freeing a trapped person"
                     if self.work_timer >= EXTRICATE_TIME:
@@ -634,7 +559,7 @@ class Firefighter(MobileAgent):
                     return
                 elif victim.incapacitated or victim.awaiting_rescue:
                     victim.carried_by = self
-                    # A wheelchair user at a landing goes down in an evacuation chair.
+
                     victim.in_chair = victim.mobility_impaired and not victim.incapacitated
                     victim.awaiting_rescue = False
                     victim.status = "incapacitated" if victim.incapacitated else "evacuating"
@@ -692,7 +617,7 @@ class Firefighter(MobileAgent):
                 self.state = "Back at truck"
             return
 
-        # Decide whether to go in or work from outside.
+
         want_inside = brigade.may_enter(self)
         if want_inside and self.outside_purpose != "enter":
             self.entry_exit = brigade.nearest_entrance(self.outside_pos)
@@ -715,7 +640,7 @@ class Firefighter(MobileAgent):
                 self.spraying = None
             return
 
-        # Exterior attack.
+
         arrived = self._walk_outside(dt, OUTSIDE_WALK_SPEED)
         if not arrived:
             self.state = "To hose position"
@@ -732,7 +657,6 @@ class Firefighter(MobileAgent):
                 self.set_outside_route(brigade.outside_route(self.outside_pos, spot), "exterior")
 
     def _update_support(self, dt, brigade):
-        """Incident commander and pump operator: stay at their posts."""
         tx, ty = self.truck.pos
         env = brigade.sim.environment
         cx, cy = env.width / 2.0, env.height / 2.0
@@ -741,7 +665,7 @@ class Firefighter(MobileAgent):
         if self.role == "command":
             post = (tx + dx / d * 4.0, ty + dy / d * 4.0)
         else:
-            post = (tx - dy / d * 2.2, ty + dx / d * 2.2)   # beside the pump panel
+            post = (tx - dy / d * 2.2, ty + dx / d * 2.2)
         if self.outside_purpose != "post":
             self.set_outside_route(brigade.outside_route(tuple(self.outside_pos), post), "post")
         if self._walk_outside(dt, OUTSIDE_WALK_SPEED):
@@ -767,28 +691,14 @@ class Firefighter(MobileAgent):
         return True
 
 
-# =====================================================================
-# AERIAL LADDER TRUCK
-# =====================================================================
-# Modelling assumptions (for the report):
-# * The ladder truck comes about 10 s after the second fire truck and
-#   waits on the street in front of the building.
-# * It rescues people on the upper floors who need rescue (trapped by fire,
-#   waiting at a stair landing, or collapsed) and are within LADDER_REACH
-#   cells of a window - and whom no interior crew has already taken on.
-# * The truck drives across the lawn to a spot LADDER_OFFSET cells from the
-#   wall under that window, sets up its outriggers, raises the ladder, a
-#   firefighter climbs up, helps the person to the window (or drags them if
-#   they cannot move), and both climb down. Times below are assumptions
-#   compressed to the model's time scale.
-LADDER_REACH = 7                  # cells a person is helped to the window
-LADDER_OFFSET = 5.0               # truck distance from the wall (cells)
-LADDER_STAGING = (-2.0, 30.5)     # waiting position on the main street
-LADDER_DRIVE_SPEED = 5.0          # cells/s on the lawn
-LADDER_SETUP_TIME = 6.0           # s, outriggers
-LADDER_RAISE_TIME = 8.0           # s, ladder up (or down)
-LADDER_CLIMB_TIME = 5.0           # s per climb, up or down
-LADDER_HELP_SPEED = 1.0           # cells/s, person helped/dragged to the window
+LADDER_REACH = 7
+LADDER_OFFSET = 5.0
+LADDER_STAGING = (-2.0, 30.5)
+LADDER_DRIVE_SPEED = 5.0
+LADDER_SETUP_TIME = 6.0
+LADDER_RAISE_TIME = 8.0
+LADDER_CLIMB_TIME = 5.0
+LADDER_HELP_SPEED = 1.0
 
 
 class AerialLadder:
@@ -800,13 +710,13 @@ class AerialLadder:
         self.vehicle = Vehicle("ladder", route, arrival_time)
         self.phase = "en route"
         self.timer = 0.0
-        self.ext = 0.0                  # ladder extension 0..1
-        self.climber = None             # 0..1 along the ladder, None = at truck
+        self.ext = 0.0
+        self.climber = None
         self.victim = None
-        self.victim_u = None            # victim on the ladder (0..1)
-        self.window = None              # (floor, wx, wy) wall cell
-        self.inside = None              # (floor, x, y) cell inside the window
-        self.base = None                # truck position under the window
+        self.victim_u = None
+        self.window = None
+        self.inside = None
+        self.base = None
         self.route = []
         self.help_path = []
         self.rescues = 0
@@ -816,9 +726,8 @@ class AerialLadder:
     def pos(self):
         return self.vehicle.pos
 
-    # ---- target selection -------------------------------------------
+
     def _windows(self, env, cell):
-        """Window (perimeter wall cells) next to walkable cells, nearest first."""
         f, x, y = cell
         W, H = env.width, env.height
         out = []
@@ -861,9 +770,6 @@ class AerialLadder:
         return best
 
     def _base_for(self, env, window):
-        """Truck position under the window: LADDER_OFFSET cells out from the
-        wall, shifted along the wall if another vehicle is parked there
-        (the ladder then reaches the window at an angle)."""
         f, wx, wy = window
         if wx == 0:
             out, along = (-LADDER_OFFSET, float(wy)), (0.0, 1.0)
@@ -879,7 +785,7 @@ class AerialLadder:
             others += [a.vehicle.pos for a in ems.ambulances if a.vehicle.visible]
         for shift in (0.0, -7.0, 7.0, -11.0, 11.0, -15.0, 15.0):
             p = (out[0] + along[0] * shift, out[1] + along[1] * shift)
-            # Stay alongside the building.
+
             if along[1] and not (-1.0 <= p[1] <= env.height):
                 continue
             if along[0] and not (-1.0 <= p[0] <= env.width):
@@ -897,7 +803,7 @@ class AerialLadder:
         self.victim_u = None
         self.help_path = []
 
-    # ---- update -------------------------------------------------------
+
     def update(self, dt, sim):
         t = sim.elapsed
         v = self.vehicle
@@ -925,7 +831,7 @@ class AerialLadder:
                 return
             _, a, window, inside, path = pick
             if self.ext > 0 and self._base_for(env, window)[0] != self.base:
-                self.phase = "lowering"        # lower first, then move
+                self.phase = "lowering"
                 return
             self.victim, self.window, self.inside = a, window, inside
             self.help_path = list(path)
@@ -977,8 +883,8 @@ class AerialLadder:
         if self.phase == "climbing":
             self.climber = min(1.0, self.climber + dt / LADDER_CLIMB_TIME)
             if self.climber >= 1.0:
-                # The person may have moved while the ladder was set up:
-                # plan the way to the window from where they are now.
+
+
                 fire = getattr(sim.hazard, "fire", set())
                 start = victim.logical_cell() if hasattr(victim, "logical_cell") else victim.cell
                 path = [] if start == self.inside else astar(
@@ -997,7 +903,7 @@ class AerialLadder:
                 victim.path = []
             return
         if self.phase == "helping":
-            # Help (or drag) the person along the short path to the window.
+
             step = LADDER_HELP_SPEED * dt
             while step > 1e-9 and self.help_path:
                 target = self.help_path[0]
@@ -1035,7 +941,7 @@ class AerialLadder:
                 self.climber = None
                 pick = self._choose(sim)
                 if pick is not None and self._base_for(env, pick[2])[0] == self.base:
-                    self.phase = "ready"        # next person at the same window
+                    self.phase = "ready"
                 else:
                     self.phase = "lowering"
             return
@@ -1055,7 +961,6 @@ class AerialLadder:
 
 
 class FireBrigade:
-    """Dispatch, vehicles, incident command, search and task allocation."""
 
     MODE_TEXT = {
         "offensive": "OFFENSIVE - interior attack",
@@ -1067,8 +972,8 @@ class FireBrigade:
         self.sim = sim
         env = sim.environment
         rng = sim.rng
-        # Earthquake: the same crews act as an urban search & rescue team
-        # (and fight a fire if one breaks out after the quake).
+
+
         self.quake = getattr(sim, "scenario", "Fire") == "Earthquake"
         self.unit = "Search & rescue team" if self.quake else "Fire brigade"
         self.count = int(firefighters)
@@ -1076,9 +981,8 @@ class FireBrigade:
         self.alarm_time = float(sim.settings["alarm_delay"])
         factor = math.exp(rng.gauss(0.0, float(variability))) if variability > 0 else 1.0
         self.travel_time = self.response_time * factor
-        # Earthquake: nobody is sent until someone reports a fire, trapped,
-        # missing or dead people (see dispatch()); the whole city calls at
-        # once, so the response is slower.
+
+
         self.dispatched = not self.quake
         self.rescue_only = False
         self.dispatch_reason = None
@@ -1086,20 +990,20 @@ class FireBrigade:
             self.alarm_time = math.inf
             self.travel_time *= QUAKE_RESPONSE_FACTOR
         self.arrival_time = self.alarm_time + self.travel_time
-        self.claims = {}               # occupant id -> firefighter
+        self.claims = {}
         self.firefighters = []
         self.rescued = 0
-        self.found = set()             # occupants a firefighter has located
-        self.water_time = None         # when the hose lines were charged
-        self.hoses_in_zone = {}        # room -> streams working on it
-        self.left_reported = set()     # deceased logged as left in place
-        self.holding_started = None    # screened holding area for the deceased:
-        self.holding_ready = False     # set up only once a death is confirmed
+        self.found = set()
+        self.water_time = None
+        self.hoses_in_zone = {}
+        self.left_reported = set()
+        self.holding_started = None
+        self.holding_ready = False
         self.recovered = 0
         self.mode = None
         self.mode_since = None
         self._size_up_timer = 0.0
-        self.events = []               # messages for the event log
+        self.events = []
         self._announced = set()
 
         open_sides = {("West" if e[1] == 0 else "East") for e in env.exits}
@@ -1111,8 +1015,8 @@ class FireBrigade:
         spots.append(TRUCK_SPOTS[2])
         n_trucks = max(1, min(len(spots), math.ceil(self.count / FIREFIGHTERS_PER_TRUCK)))
         self.roles = self.role_plan(self.count)
-        # Crew of each truck: consecutive groups of FIREFIGHTERS_PER_TRUCK
-        # (any extra firefighters ride on the last truck).
+
+
         self.crews = [[] for _ in range(n_trucks)]
         for n in range(self.count):
             self.crews[min(n // FIREFIGHTERS_PER_TRUCK, n_trucks - 1)].append(n)
@@ -1144,9 +1048,6 @@ class FireBrigade:
 
     @staticmethod
     def role_plan(count):
-        """Roles in seating order: first truck = engine (command, pump, hose
-        crew), second truck = search & rescue. Small crews fill hose and
-        search first."""
         if count <= 0:
             return []
         workers = ["attack", "attack", "search", "search",
@@ -1162,13 +1063,12 @@ class FireBrigade:
         search = [r for r in work if r == "search"]
         if count < 5:
             return work
-        # Engine: command, pump, then hose crew; then search & rescue crew.
+
         first = specials + hose[:FIREFIGHTERS_PER_TRUCK - len(specials)]
         rest = search + hose[FIREFIGHTERS_PER_TRUCK - len(specials):]
         return first + rest
 
     def unaccounted(self):
-        """Occupants missing from the fire warden's headcount."""
         return [a for a in self.sim.agents if not a.evacuated and not a.recovered]
 
     def _event(self, key, text):
@@ -1180,11 +1080,8 @@ class FireBrigade:
         events, self.events = self.events, []
         return events
 
-    # -----------------------------------------------------------------
-    # OUTSIDE GEOMETRY
-    # -----------------------------------------------------------------
+
     def outside_route(self, a, b):
-        """Waypoints from a to b walking around the building footprint."""
         return outside_route(self.sim.environment, a, b)
 
     def nearest_entrance(self, pos):
@@ -1192,7 +1089,6 @@ class FireBrigade:
         return min(exits, key=lambda e: math.hypot(e[1] - pos[0], e[2] - pos[1]))
 
     def exterior_spot(self, ff):
-        """Hose position outside the wall nearest the fire, spread out."""
         env = self.sim.environment
         W, H = env.width, env.height
         fire = list(getattr(self.sim.hazard, "fire", ()))
@@ -1223,16 +1119,13 @@ class FireBrigade:
         return self.outside_route(start, truck.pos)
 
     def lay_out_body(self, victim):
-        """Recovered body: laid out in the screened holding area."""
         victim.recovered = True
         n = self.recovered
         self.recovered += 1
         victim.outside_pos = holding_spot(n)
         victim.outside_goal = None
 
-    # -----------------------------------------------------------------
-    # INCIDENT COMMAND
-    # -----------------------------------------------------------------
+
     def known_living_victims(self):
         return [a for a in self.sim.agents
                 if a.needs_rescue and self.known(a)
@@ -1287,11 +1180,8 @@ class FireBrigade:
             return True
         return self.mode == "rescue" and ff.role == "search"
 
-    # -----------------------------------------------------------------
-    # SEARCH PLAN
-    # -----------------------------------------------------------------
+
     def _build_search_points(self):
-        """One or two points per room, corridor sections and stair landings."""
         env = self.sim.environment
         reachable = env.reachable_from_exits()
         self.point_room = {}
@@ -1332,7 +1222,7 @@ class FireBrigade:
             top = env.floors - 1
 
             def quake_rank(f):
-                return top - f        # upper floors shook hardest: search them first
+                return top - f
             self.search_points = sorted(self.point_room)
             self.floor_rank = quake_rank
             return
@@ -1347,9 +1237,7 @@ class FireBrigade:
         self.search_points = sorted(self.point_room)
         self.floor_rank = floor_rank
 
-    # -----------------------------------------------------------------
-    # TASKS
-    # -----------------------------------------------------------------
+
     def claim(self, victim, ff):
         self.claims[victim.id] = ff
 
@@ -1357,12 +1245,10 @@ class FireBrigade:
         self.claims.pop(victim.id, None)
 
     def known(self, occupant):
-        """Location known: called for help, or seen by a firefighter."""
         return (occupant.awaiting_rescue or occupant.status == "trapped"
                 or occupant.id in self.found)
 
     def assign(self, ff, sim):
-        """Living people, fire (attack crew), search, fire, bodies, leave."""
         if ff.task and ff.task[0] in ("rescue", "recover"):
             self.release(ff.task[1])
         if ff.task and ff.task[0] == "search":
@@ -1377,8 +1263,8 @@ class FireBrigade:
             return a.id not in self.claims or self.claims[a.id] is ff
 
         fire = getattr(sim.hazard, "fire", ())
-        # The hose crew stays on the fire; rescue is the search crew's job
-        # (the hose crew only rescues when no search crew is inside).
+
+
         search_inside = any(o.inside and o.role == "search" for o in self.firefighters)
         if ff.role == "attack" and fire:
             ff.task = ("fire", min(fire, key=distance))
@@ -1395,8 +1281,8 @@ class FireBrigade:
                        if p not in self.searched
                        and (p not in self.search_claims or self.search_claims[p] is ff)]
         if open_points:
-            # Spread the crew over floors: a floor already being searched
-            # by others is less attractive.
+
+
             busy = {}
             for other in self.firefighters:
                 if other is not ff and other.task and other.task[0] == "search":
@@ -1413,8 +1299,8 @@ class FireBrigade:
             a for a in sim.agents
             if a.casualty and not a.recovered and a.carried_by is None
             and a.id in self.found and free(a)]
-        # Search crew: recover the casualties it found before helping on the
-        # fire; hose crew (fire out): help recover.
+
+
         if bodies and (ff.role == "search" or not fire):
             body = min(bodies, key=lambda a: distance(a.cell))
             ff.task = ("recover", body)
@@ -1422,22 +1308,19 @@ class FireBrigade:
             return
 
         if fire:
-            # Search finished: the crew is reassigned to the fire attack.
+
             ff.task = ("fire", min(fire, key=distance))
             return
 
         if self.all_clear:
             ff.task = ("leave", None)
 
-    # -----------------------------------------------------------------
-    # UPDATE
-    # -----------------------------------------------------------------
+
     @property
     def water_on(self):
         return self.water_time is not None and self.sim.elapsed >= self.water_time
 
     def dispatch(self, t, reason, rescue_only):
-        """Earthquake: a report came in - send the team now."""
         if self.dispatched:
             return
         self.dispatched = True
@@ -1453,8 +1336,6 @@ class FireBrigade:
             self.ladder = AerialLadder(self, ref.arrival_time + 10.0)
 
     def fire_reported(self, t):
-        """Earthquake: a fire broke out after the rescue team was sent. The
-        trucks still on their way come as fire engines."""
         self.rescue_only = False
         self.unit = "Fire brigade (fire and rescue)"
         for truck in self.trucks:
@@ -1478,7 +1359,7 @@ class FireBrigade:
             self._event("dispatch", f"{self.unit} dispatched"
                         + (f" ({self.dispatch_reason})" if self.dispatch_reason else "")
                         + f" - arrives in about {self.arrival_time - t:.0f} s")
-        # Water supply: pump running and lines charged.
+
         if self.water_time is None and self.trucks[0].arrived:
             pump = next((f for f in self.firefighters if f.role == "pump"), None)
             if pump is not None and pump.state == "Pump":
@@ -1504,7 +1385,7 @@ class FireBrigade:
                 self._size_up_timer = SIZE_UP_INTERVAL
                 self._size_up(t)
 
-        # Deploy firefighters from parked trucks, one every 1.5 s.
+
         for i, truck in enumerate(self.trucks):
             if not truck.arrived:
                 continue
@@ -1533,14 +1414,14 @@ class FireBrigade:
         primary_done = bool(self.search_points) and len(self.searched) >= len(self.search_points)
         if primary_done and not fire:
             self._event("primary", "Primary search complete")
-            # Secondary search: confirm the location of anyone still inside.
+
             for a in sim.agents:
                 if not a.evacuated and not a.recovered:
                     self.found.add(a.id)
             self.secondary_done = True
         leave = int(sim.settings.get("leave_bodies", 0))
-        # The screened holding area is only set up once a firefighter has
-        # confirmed a death - not before the fire, and not if nobody died.
+
+
         if not leave and self.holding_started is None and any(
                 a.casualty and a.id in self.found for a in sim.agents):
             self.holding_started = t
@@ -1569,7 +1450,6 @@ class FireBrigade:
         self._update_status(t)
 
     def _observe(self, sim):
-        """Firefighters inside clear search points and find people."""
         env = sim.environment
         for ff in self.firefighters:
             if not ff.inside or not ff.on_level_cell():

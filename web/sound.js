@@ -1,8 +1,3 @@
-// Sound effects made with the Web Audio API (no audio files needed):
-// fire alarm bell (temporal-3 pattern), sirens of emergency vehicles on the
-// way, crackling fire, and water from hoses and sprinklers.
-// Browsers only allow sound after a click, so it starts switched off.
-
 export class Sound {
   constructor() {
     this.ctx = null;
@@ -28,8 +23,6 @@ export class Sound {
     this.master.connect(ctx.destination);
     const bus = () => { const g = ctx.createGain(); g.gain.value = 0; g.connect(this.master); return g; };
 
-    // --- Alarm bell: a 950 Hz tone struck ~18 times a second, in the
-    //     "temporal-3" pattern (3 x 0.5 s on / 0.5 s off, then 1.5 s off).
     this.alarmBus = bus();
     const bell = ctx.createOscillator(); bell.type = 'square'; bell.frequency.value = 950;
     const bellTone = ctx.createBiquadFilter(); bellTone.type = 'bandpass'; bellTone.frequency.value = 1900; bellTone.Q.value = 1.5;
@@ -43,7 +36,6 @@ export class Sound {
     this._schedulePattern();
     this._patternTimer = setInterval(() => this._schedulePattern(), 4000);
 
-    // --- Siren: a wailing tone sweeping up and down.
     this.sirenBus = bus();
     const siren = ctx.createOscillator(); siren.type = 'sawtooth'; siren.frequency.value = 950;
     const sweep = ctx.createOscillator(); sweep.frequency.value = 0.22;
@@ -53,7 +45,6 @@ export class Sound {
     siren.connect(sirenTone).connect(this.sirenBus);
     siren.start(); sweep.start();
 
-    // --- Fire: low roar plus random crackles.
     this.fireBus = bus();
     const roar = this._noise();
     const roarTone = ctx.createBiquadFilter(); roarTone.type = 'lowpass'; roarTone.frequency.value = 260;
@@ -73,7 +64,6 @@ export class Sound {
       }
     }, 45);
 
-    // --- Water: hiss of hoses and sprinklers.
     this.waterBus = bus();
     const water = this._noise();
     const waterTone = ctx.createBiquadFilter(); waterTone.type = 'highpass'; waterTone.frequency.value = 2500;
@@ -102,7 +92,6 @@ export class Sound {
     bus.gain.setTargetAtTime(Math.max(0, value), this.ctx.currentTime, 0.25);
   }
 
-  // Called with every new state from Python and the 3D view (for distances).
   update(st, view) {
     if (!this.ctx || !this.enabled || !st) return;
     if (!st.running) {

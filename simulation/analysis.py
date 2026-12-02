@@ -23,8 +23,6 @@ BASE_SEED = 1000
 MAX_TIME = 420.0
 DEFAULT_BASELINE = "Fire - Cafeteria (Ground floor)"
 
-# (setting, label, [(level label, value), ...]) - values other than the
-# baseline's own value. Binary factors have one alternative.
 FACTORS = [
     ("fire_wardens", "Fire wardens", [("none", 0), ("one per floor", 1)]),
     ("sprinklers", "Sprinklers", [("none", 0), ("installed", 1)]),
@@ -33,7 +31,6 @@ FACTORS = [
     ("pre_movement_median", "Reaction time (median)", [("10 s", 10.0), ("20 s", 20.0), ("60 s", 60.0)]),
 ]
 
-# Earthquake baselines: factors that matter for an earthquake.
 QUAKE_FACTORS = [
     ("eq_peis", "Intensity (PEIS)", [("VI", 6), ("VII", 7), ("VIII", 8)]),
     ("eq_dch", "Drop, cover and hold", [("nobody", 0.0), ("half", 0.5), ("everyone", 1.0)]),
@@ -51,7 +48,6 @@ def factors_for(settings):
     return FACTORS
 
 
-# Outcomes that can be compared: (metric key, label, lower is better)
 OUTCOMES = [
     ("casualties", "Deaths", True),
     ("average_evacuation_time", "Mean evacuation time (s)", True),
@@ -61,7 +57,6 @@ OUTCOMES = [
     ("min_margin", "Smallest ASET - RSET margin (s)", False),
 ]
 
-# Two-sided 95 % t critical values by degrees of freedom.
 _T95 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306,
         9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
         19: 2.093, 24: 2.064, 29: 2.045, 39: 2.023, 49: 2.010}
@@ -188,7 +183,7 @@ def tornado_svg(summary, outcome):
     span = max([abs(f["effect"][outcome]["low"]) for f in items]
                + [abs(f["effect"][outcome]["high"]) for f in items] + [1e-9])
     mid = left + (W - left - 20) / 2
-    scale = (W - left - 20) / 2 / span * 0.62          # room for the numbers
+    scale = (W - left - 20) / 2 / span * 0.62          
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" font-family="Arial" font-size="15">',
            f'<rect width="{W}" height="{H}" fill="white"/>',
            f'<text x="{W / 2}" y="22" text-anchor="middle" font-size="18" font-weight="bold">'

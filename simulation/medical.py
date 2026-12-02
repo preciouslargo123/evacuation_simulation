@@ -1,61 +1,18 @@
-"""
-Emergency medical services (EMS): ambulances, paramedics, triage,
-treatment and transport to hospital.
-
-Modelling assumptions (for the report):
-* At a building fire the fire brigade is first on scene. Ambulances are
-  dispatched with the alarm and arrive a short delay AFTER the first fire
-  truck (median `ems_delay` seconds, varying from run to run with the
-  same variability setting as the fire brigade). Without a fire brigade
-  the ambulance uses the brigade's response time as its own travel time.
-  Further ambulances follow 10-40 s apart.
-* Each ambulance carries two paramedics. They work only OUTSIDE the
-  building, in the triage area; firefighters bring people out.
-* Every injured evacuee and every rescued person is a patient and walks
-  (or is carried) to the triage area. On arrival they get a triage tag,
-  following the usual mass-casualty colour scheme:
-      RED     critical  - rescued after collapsing (incapacitated), or a
-                          dose at or above their incapacitation threshold
-      YELLOW  serious   - heavy smoke exposure (dose >= 60 % of threshold),
-                          a fall, or rescued by firefighters
-      GREEN   minor     - everyone else who is injured
-* Paramedics treat the most urgent patient first (RED, then YELLOW, then
-  GREEN; longest waiting first). Treatment takes a fixed time per tag.
-* After treatment, GREEN patients are discharged to the assembly point.
-  RED and YELLOW patients are carried on a stretcher to an ambulance and
-  taken to hospital. An ambulance takes up to two patients, leaves when
-  it is full or nobody else is ready, and returns after a round trip.
-* Patients are assumed stable once outside in fresh air: no further dose
-  and no deaths outside the building (a simplification).
-* Paramedics are never idle on scene. In order of priority they:
-    1. take treated RED/YELLOW patients to the ambulance (stretcher);
-    2. collect people the firefighters carried out who cannot walk: the
-       firefighters lay them just outside the exit and a paramedic brings
-       them to triage on a stretcher;
-    3. treat waiting patients (most urgent first);
-    4. stand by at the entrance while firefighters are bringing someone
-       out (one paramedic);
-    5. walk round the assembly points and check the evacuees there
-       (a short assessment of each person; it does not change the model);
-    6. otherwise wait in the triage area.
-  On arrival the crew first walks to the triage area and sets it up.
-  Outside the building everyone walks around the building footprint.
-"""
 import math
 
 from simulation.responders import (Vehicle, _route_length, ROAD_START_X, ROAD_Y,
                                    AVENUE_START_Y, TRUCK_SPEED, outside_route)
 
-PARAMEDIC_SPEED = 2.6            # cells/s (1.3 m/s, brisk walk)
-STRETCHER_SPEED = 1.5            # cells/s with a stretcher
+PARAMEDIC_SPEED = 2.6            
+STRETCHER_SPEED = 1.5            
 TREATMENT_TIME = {"RED": 50.0, "YELLOW": 35.0, "GREEN": 20.0}
 TAG_ORDER = {"RED": 0, "YELLOW": 1, "GREEN": 2}
 AMBULANCE_CAPACITY = 2
-HOSPITAL_ROUND_TRIP = 150.0      # s away from the scene per transport
+HOSPITAL_ROUND_TRIP = 150.0      
 SECOND_AMBULANCE_DELAY = (10.0, 40.0)
 PARAMEDICS_PER_AMBULANCE = 2
-SETUP_TIME = 8.0                 # s to lay out kit / tarps in the triage area
-CHECK_TIME = 5.0                 # s per evacuee assessed at the assembly point
+SETUP_TIME = 8.0                
+CHECK_TIME = 5.0                
 
 AMBULANCE_SPOTS = [(-14.0, 20.0), (-19.0, 23.0), (-9.0, 23.0)]
 TRIAGE_CENTRE = (-13.0, 15.0)
@@ -65,8 +22,7 @@ ASSEMBLY_WEST = (-13.0, 4.0)
 def triage_tag(agent):
     """Triage colour from the occupant's recorded condition."""
     threshold = agent.susceptibility
-    # Earthquake injuries (falling objects): serious -> RED; anyone who was
-    # trapped under debris -> at least YELLOW (crush injuries).
+
     if getattr(agent, "trauma", 0) >= 2:
         return "RED"
     if getattr(agent, "was_pinned", False):
@@ -92,8 +48,8 @@ class Ambulance:
     def __init__(self, amb_id, spot, arrival_time):
         self.id = amb_id
         self.spot = spot
-        self.loaded = []                 # patients on board
-        self.reserved = 0                # stretchers on their way
+        self.loaded = []                 
+        self.reserved = 0                
         self.trips = 0
         self.state = "dispatched"
         self.vehicle = Vehicle("ambulance", self._arrival_route(), arrival_time)
@@ -151,7 +107,7 @@ class Paramedic:
         self.target_ambulance = None
         self.on_board = False
         self.setup_done = False
-        self.activity = None             # ("check", agent) / ("entrance", pos)
+        self.activity = None             
         self.route = []
         self.goal = None
         self.checked = 0
@@ -188,14 +144,12 @@ class EMSService:
         self.alarm_time = float(sim.settings["alarm_delay"])
         factor = math.exp(rng.gauss(0.0, float(variability))) if variability > 0 else 1.0
         if brigade is not None:
-            # Follows the first fire truck.
             base = brigade.arrival_time
         else:
             base = self.alarm_time + float(sim.settings["response_time"]) * factor
         self.arrival_time = base + float(delay) * factor
         self._delay = float(delay) * factor
         self._factor = factor
-        # Earthquake: only sent when someone reports injured people.
         self.dispatched = getattr(sim, "scenario", "Fire") != "Earthquake"
         if not self.dispatched:
             self.alarm_time = math.inf
@@ -211,7 +165,6 @@ class EMSService:
         self._spawned = set()
         self._slot = 0
 
-    # -----------------------------------------------------------------
     @property
     def vehicles(self):
         return [a.vehicle for a in self.ambulances if a.vehicle.visible]
@@ -230,7 +183,6 @@ class EMSService:
     def patients(self):
         return [a for a in self.sim.agents if getattr(a, "patient", False)]
 
-    # -----------------------------------------------------------------
     def update(self, dt):
         t = self.sim.elapsed
         for amb in self.ambulances:
@@ -251,7 +203,6 @@ class EMSService:
                         pm.on_board = False
                         pm.pos = [amb.pos[0], amb.pos[1] - 1.5]
 
-        # Patients reaching the triage area are tagged and wait.
         for a in self.patients():
             if a.treatment_state is None and a.outside_pos is not None and \
                     math.hypot(a.outside_goal[0] - a.outside_pos[0],
@@ -265,22 +216,20 @@ class EMSService:
         for pm in self.paramedics:
             pm.covering = shaking and not pm.on_board
             if pm.covering:
-                continue                  # aftershock: crouch until it passes
+                continue               
             self._update_paramedic(pm, dt, t)
 
         self._assign(t)
         self._dispatch_full_ambulances(t)
 
     def _assign(self, t):
-        # Each crew works for its own ambulance; a crew whose ambulance is
-        # already full (or about to be) takes no new patients: they leave.
+
         free = [pm for pm in self.paramedics
                 if pm.free and pm.setup_done and pm.ambulance.on_scene
                 and pm.ambulance.free_space > 0]
         if not free:
             return
-        # 1) Stabilise and transport: treated RED/YELLOW patients go to the
-        #    ambulance before anyone new is started on.
+
         ready = sorted(
             [a for a in self.patients() if a.treatment_state == "awaiting transport"],
             key=lambda a: (TAG_ORDER[a.triage], a.wait_start))
@@ -292,13 +241,12 @@ class EMSService:
                                                      p.pos[1] - patient.outside_pos[1]))
             free.remove(pm)
             pm.activity = None
-            amb = pm.ambulance              # crews load their own ambulance
+            amb = pm.ambulance             
             amb.reserved += 1
             pm.patient = patient
             pm.target_ambulance = amb
             pm.state = "To stretcher"
             patient.treatment_state = "stretcher"
-        # 2) Collect people carried out who cannot walk (stretcher).
         at_exit = [a for a in self.patients() if a.treatment_state == "at exit"]
         for patient in sorted(at_exit, key=lambda a: a.wait_start or 0.0):
             if not free:
@@ -310,7 +258,6 @@ class EMSService:
             pm.activity = None
             pm.state = "To pickup"
             patient.treatment_state = "pickup"
-        # 3) Treatment, most urgent and longest-waiting first.
         waiting = sorted(
             [a for a in self.patients() if a.treatment_state == "waiting"],
             key=lambda a: (TAG_ORDER[a.triage], a.wait_start))
@@ -356,7 +303,6 @@ class EMSService:
                 pm.state = "To triage"
             return
 
-        # Stand by at the entrance while firefighters bring someone out.
         ff = self._rescue_in_progress()
         at_entrance = [o for o in self.paramedics
                        if o is not pm and o.activity and o.activity[0] == "entrance"]
@@ -375,7 +321,6 @@ class EMSService:
         if pm.activity and pm.activity[0] == "entrance":
             pm.activity = None
 
-        # Check the evacuees at the assembly points.
         if pm.activity and pm.activity[0] == "check":
             a = pm.activity[1]
             spot = (a.outside_pos[0] + 0.9, a.outside_pos[1])
@@ -417,7 +362,6 @@ class EMSService:
             return
 
         env = self.sim.environment
-        # Stand on the side away from the building.
         side = 0.8 if p.outside_pos[0] > env.width / 2.0 else -0.8
         beside = (p.outside_pos[0] + side, p.outside_pos[1])
         if pm.state == "To pickup":
@@ -439,7 +383,7 @@ class EMSService:
                 p.on_stretcher = False
                 p.triage = triage_tag(p)
                 p.wait_start = t
-                pm.state = "Treating"          # treat straight away
+                pm.state = "Treating"       
                 pm.timer = TREATMENT_TIME[p.triage]
                 p.treatment_state = "treating"
                 self.events.append(f"Paramedics brought occupant {p.id} to triage "
@@ -507,7 +451,6 @@ class EMSService:
                 self.events.append(
                     f"Ambulance {amb.id} leaving for hospital with {len(amb.loaded)} patient(s)")
 
-    # -----------------------------------------------------------------
     def crew_on_scene(self):
         return any(pm.setup_done and not pm.on_board for pm in self.paramedics)
 

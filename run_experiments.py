@@ -1,17 +1,3 @@
-"""
-Reproducible experiments: several replications per configuration, with
-controlled seeds. Writes raw results and summary statistics (mean and
-standard deviation) to the results/ folder and prints a comparison table.
-
-Examples (run from the project folder):
-    python run_experiments.py                         # Low/Moderate/Severe, 10 runs
-    python run_experiments.py --set scenarios --runs 5
-    python run_experiments.py --set all --runs 10 --agents 45
-    python run_experiments.py --set sensitivity --runs 10   # one-at-a-time sensitivity
-    python run_experiments.py --set earthquake --runs 10    # PEIS VI-IX
-    python run_experiments.py --set quake_cover --runs 10   # drop-cover-hold share
-    python run_experiments.py --set sensitivity --baseline "Earthquake - PEIS VIII (Very destructive)"
-"""
 import argparse
 import csv
 import os
@@ -29,7 +15,6 @@ from simulation.analysis import flatten
 DT = 0.05
 BASE_SEED = 1000
 
-# Indicators reported in the comparison table: (key, label, decimals)
 INDICATORS = [
     ("average_evacuation_time", "Average evacuation time (s)", 1),
     ("total_evacuation_time", "Total evacuation time (s)", 1),
@@ -57,7 +42,6 @@ INDICATORS = [
     ("min_margin", "Smallest ASET - RSET margin (s)", 1),
 ]
 
-# Indicators for the earthquake sets.
 QUAKE_INDICATORS = [
     ("average_evacuation_time", "Average evacuation time (s)", 1),
     ("total_evacuation_time", "Total evacuation time (s)", 1),
@@ -81,7 +65,7 @@ QUAKE_INDICATORS = [
     ("fire_after_quake", "Runs with a fire after the quake (share)", 2),
 ]
 QUAKE_SETS = ("earthquake", "quake_cover")
-QUAKE_MAX_TIME = 600.0      # rescue team comes only when called: runs need longer
+QUAKE_MAX_TIME = 600.0     
 
 
 def experiment_sets(agents):
@@ -169,8 +153,7 @@ def run_one(settings, seed, max_time):
 
 
 def summarise(rows, key):
-    # Runs where an indicator does not apply (e.g. no floor became
-    # untenable, no brigade) are left out of its mean.
+   
     values = [r[key] for r in rows if r.get(key) is not None]
     if not values:
         return float("nan"), 0.0
@@ -250,8 +233,7 @@ def main():
     start = time.time()
     for label, settings in configs:
         for rep in range(args.runs):
-            # Same seeds for every configuration (common random numbers),
-            # so differences come from the settings, not the occupants.
+    
             seed = BASE_SEED + rep
             row = run_one(settings, seed, max_time if settings.get("hazard") != "Earthquake"
                           else max(max_time, QUAKE_MAX_TIME))
@@ -273,7 +255,6 @@ def main():
         writer.writeheader()
         writer.writerows(raw)
 
-    # Summary: one row per configuration, mean and SD of every indicator.
     labels = [label for label, _ in configs]
     grouped = {label: [r for r in raw if r["configuration"] == label]
                for label in labels}
@@ -294,7 +275,6 @@ def main():
         writer.writeheader()
         writer.writerows(summary)
 
-    # Comparison table (mean ± SD), also saved as Markdown for the report.
     lines = []
     header = "| Indicator | " + " | ".join(labels) + " |"
     lines.append(header)
