@@ -174,8 +174,4 @@ results compare scenarios, they are not predictions for a real building.
 
 ## 9. Use of AI-assisted tools
 
-<!-- Edit this section so it describes your own use accurately. -->
-An AI assistant (Claude, by Anthropic) was used during development to help
-write and debug code, build the 3D browser view, and look up published
-relations and data used in the model. All parts of the model were reviewed,
-tested with `verify_model.py` and can be explained and modified by the group.
+The authors used Claude (Anthropic), an AI assistant, during the development of this project. It was used to assist in writing and debugging parts of the program code, to design, and refine the 3D interface and landing page. All model rules, parameter values, experiment results, and text were reviewed, executed, and verified by the authors, who take full responsibility for the content of this work. The project uses the open-source libraries three.js (MIT License) and NumPy (BSD License).
